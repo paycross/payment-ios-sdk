@@ -6,6 +6,16 @@ import XCTest
 @MainActor
 final class VersionTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        ClientIdentity.reset()
+    }
+
+    override func tearDown() {
+        ClientIdentity.reset()
+        super.tearDown()
+    }
+
     func testTheHeaderOnTheWireCarriesTheShippedVersion() async throws {
         let transport = StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#)
         let model = PaymentSheetModel(
@@ -24,17 +34,22 @@ final class VersionTests: XCTestCase {
 
         let sent = await transport.sent
         let request = try XCTUnwrap(sent.first, "the session was never fetched")
-        XCTAssertEqual(
-            request.value(forHTTPHeaderField: "User-Agent"),
-            "PayCrossSDK-iOS/\(PayCrossAPI.version)"
-        )
+        let agent = try XCTUnwrap(request.value(forHTTPHeaderField: "User-Agent"))
+        XCTAssertEqual(agent, "PayCross-iOS/\(PayCrossAPI.version)")
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+/ -".unicodeScalars)
+        XCTAssertTrue(agent.unicodeScalars.allSatisfy { allowed.contains($0) }, agent)
+    }
+
+    func testTheShippedVersionFitsTheVersionGrammar() {
+        XCTAssertTrue(ClientIdentity.isValidVersion(PayCrossAPI.version), PayCrossAPI.version)
     }
 
     func testTheFallbackUserAgentCarriesTheShippedVersion() throws {
         XCTAssertTrue(
-            DeviceInfo.defaultUserAgent.contains("PayCrossSDK-iOS/\(PayCrossAPI.version)"),
-            "the fallback agent still names a version: \(DeviceInfo.defaultUserAgent)"
+            DeviceInfo.defaultUserAgent.hasSuffix("(KHTML, like Gecko) PayCross-iOS/\(PayCrossAPI.version)"),
+            "the fallback agent ends with the platform token: \(DeviceInfo.defaultUserAgent)"
         )
+        XCTAssertFalse(DeviceInfo.defaultUserAgent.contains("PayCrossSDK"))
     }
 }
 #endif

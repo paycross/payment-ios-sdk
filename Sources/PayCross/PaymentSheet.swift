@@ -219,7 +219,9 @@ final class PaymentSheetModel: ObservableObject {
         PayCrossAPIClient(
             baseURL: configuration.environment.baseURL,
             transport: transport,
-            userAgent: "PayCrossSDK-iOS/\(PayCrossAPI.version)"
+            userAgentProvider: {
+                ClientIdentity.current(platform: PayCrossAPI.platform, version: PayCrossAPI.version)
+            }
         )
     }
 
@@ -646,7 +648,10 @@ enum DeviceInfo {
 
     static let defaultUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS like Mac OS X) AppleWebKit/605.1.15 "
-        + "(KHTML, like Gecko) PayCrossSDK-iOS/\(PayCrossAPI.version)"
+        + "(KHTML, like Gecko) "
+        + ClientIdentity.userAgent(
+            platform: PayCrossAPI.platform, version: PayCrossAPI.version, wrapper: nil
+        )
 
     private static func screenBounds() -> CGRect {
         // UIScreen.main is deprecated from iOS 16, so the active scene is read.

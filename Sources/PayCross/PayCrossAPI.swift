@@ -14,6 +14,8 @@ public enum PayCrossAPI {
     /// The SDK version, stamped into the User-Agent.
     public static let version = "0.8.1"
 
+    static let platform = "iOS"
+
     private static let state = ConfigurationBox()
 
     /// Configures the SDK. Call once, before presenting a payment sheet.

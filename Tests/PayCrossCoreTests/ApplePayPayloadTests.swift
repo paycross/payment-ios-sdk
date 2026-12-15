@@ -143,7 +143,7 @@ final class ApplePayPayloadTests: XCTestCase {
             session: "session.jwt.here",
             walletToken: token,
             browserInfo: BrowserInfo(
-                userAgent: "PayCrossSDK-iOS/0.2.0",
+                userAgent: "PayCross-iOS/0.2.0",
                 screenWidth: 1170,
                 screenHeight: 2532,
                 timezoneOffset: 0,
@@ -217,7 +217,7 @@ final class ApplePayPayloadTests: XCTestCase {
         let browser = try XCTUnwrap(encoded["browser_info"] as? [String: Any])
 
         XCTAssertFalse(browser.keys.contains("ip_address"))
-        XCTAssertEqual(browser["user_agent"] as? String, "PayCrossSDK-iOS/0.2.0")
+        XCTAssertEqual(browser["user_agent"] as? String, "PayCross-iOS/0.2.0")
     }
 
     func testFieldGroupsAreOmittedWhenEmpty() throws {
