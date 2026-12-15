@@ -15,7 +15,7 @@ final class ThreeDSWebViewController: UIViewController {
     private var hasFinished = false
     private var webView: WKWebView!
 
-    private var isChallenge: Bool { onCancel != nil }
+    var isChallenge: Bool { onCancel != nil }
 
     init(
         action: ThreeDSAction,
@@ -51,10 +51,13 @@ final class ThreeDSWebViewController: UIViewController {
             view.backgroundColor = surfaceColor ?? .systemBackground
             // Without this, VoiceOver still reads and operates the card form underneath.
             view.accessibilityViewIsModal = true
+            view.accessibilityLabel = L("paycross_threeds_title", "Card verification")
+            view.accessibilityContainerType = .semanticGroup
             view.accessibilityIdentifier = PayCrossTestIdentifiers.threeDS.rawValue
             installCancelBar()
         } else {
             webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.accessibilityElementsHidden = true
         }
 
         load()
@@ -175,6 +178,7 @@ final class WebKitThreeDSPresenter: ThreeDSPresenting {
     // A challenge covers the sheet's toolbar, so its cancel must reach the sheet's two-step
     // confirmation.
     private let onCancelRequested: () -> Void
+    var announceScreenChange: @MainActor () -> Void = { SheetAnnouncement.screenChanged() }
     // Held with the continuation, so teardown always resumes it.
     private var active: (
         controller: ThreeDSWebViewController,
@@ -224,7 +228,9 @@ final class WebKitThreeDSPresenter: ThreeDSPresenting {
             host.view.addSubview(controller.view)
             controller.didMove(toParent: host)
 
-            if !step.isChallenge {
+            if step.isChallenge {
+                announceScreenChange()
+            } else {
                 host.view.sendSubviewToBack(controller.view)
             }
         }
@@ -244,6 +250,9 @@ final class WebKitThreeDSPresenter: ThreeDSPresenting {
         controller.view.removeFromSuperview()
         controller.removeFromParent()
 
+        if controller.isChallenge {
+            announceScreenChange()
+        }
         continuation.resume(returning: outcome)
     }
 }
