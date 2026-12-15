@@ -139,6 +139,7 @@ struct FieldRow: View {
                 Text(error)
                     .font(style.font(.caption))
                     .foregroundStyle(style.errorForeground)
+                    .accessibilityHidden(true)
                     .accessibilityIdentifier(
                         PayCrossTestIdentifiers.fieldError(group: groupKey, name: field.name)
                     )

@@ -39,6 +39,23 @@ final class DefaultPaletteContrastTests: XCTestCase {
         }
     }
 
+    func testTheViewsResolveTheDefaultColoursWithNoMerchantAppearance() throws {
+        let style = AppearanceStyle.unstyled
+        let roles: [(String, UIColor, UIColor)] = [
+            ("secondary text", style.secondaryTextColor, DefaultColors.secondaryText),
+            ("error", style.errorColor, DefaultColors.error),
+            ("component border", style.componentBorderColor, DefaultColors.border),
+        ]
+        for (mode, interface) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
+            let traits = UITraitCollection(userInterfaceStyle: interface)
+            for (role, resolved, expected) in roles {
+                let actual = try color(resolved, traits)
+                let fallback = try color(expected, traits)
+                XCTAssertEqual(actual, fallback, "\(role) in \(mode) is not the default colour")
+            }
+        }
+    }
+
     private func color(_ color: UIColor, _ traits: UITraitCollection) throws -> PayCrossColor {
         try XCTUnwrap(color.resolvedColor(with: traits).payCrossColor)
     }

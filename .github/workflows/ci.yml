@@ -366,6 +366,22 @@ jobs:
             echo "::error::the merchant field's error is no longer a hint on its box"
             status=1
           fi
+          fieldError=$(grep -A4 -F 'Text(error)' "$sheet" | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$fieldError" -ne 1 ]; then
+            echo "::error::the field error is read twice; hide its visible text so the box reads it once"
+            status=1
+          fi
+          banner=$(sed -n '/^struct ErrorBanner/,/^}/p' "$card")
+          icon=$(printf '%s\n' "$banner" | grep -A1 -F 'exclamationmark.triangle.fill' | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$icon" -ne 1 ]; then
+            echo "::error::the error banner's icon is read by VoiceOver; hide it"
+            status=1
+          fi
+          hiddenInBanner=$(printf '%s\n' "$banner" | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$hiddenInBanner" -ne 1 ]; then
+            echo "::error::the error banner hides more than its icon; its message must stay read"
+            status=1
+          fi
 
           if grep -rn 'accessibilitySortPriority' Sources/PayCross; then
             echo "::error::accessibilitySortPriority reorders VoiceOver away from the layout order"

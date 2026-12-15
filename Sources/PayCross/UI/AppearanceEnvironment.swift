@@ -186,11 +186,15 @@ struct AppearanceStyle: Sendable, Equatable {
         color(role).map { AnyShapeStyle($0) } ?? AnyShapeStyle(fallback)
     }
 
-    var secondaryForeground: AnyShapeStyle {
-        foreground(\.textSecondary, default: Color(DefaultColors.secondaryText))
-    }
+    var secondaryTextColor: UIColor { palette.textSecondary ?? DefaultColors.secondaryText }
 
-    var errorForeground: Color { color(\.error) ?? Color(DefaultColors.error) }
+    var secondaryForeground: AnyShapeStyle { AnyShapeStyle(Color(secondaryTextColor)) }
+
+    var errorColor: UIColor { palette.error ?? DefaultColors.error }
+
+    var errorForeground: Color { Color(errorColor) }
+
+    var componentBorderColor: UIColor { palette.componentBorder ?? DefaultColors.border }
 
     var readOnlyComponent: Color { Color(palette.componentMuted) }
 
@@ -298,9 +302,7 @@ extension View {
         return background(fill, in: shape)
         .overlay {
             if let width = style.borderWidth {
-                shape.strokeBorder(
-                    style.color(\.componentBorder) ?? Color(DefaultColors.border), lineWidth: width
-                )
+                shape.strokeBorder(Color(style.componentBorderColor), lineWidth: width)
             }
         }
     }
