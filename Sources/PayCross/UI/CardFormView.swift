@@ -21,6 +21,7 @@ struct CardFormView: View {
     var showsApplePayButton: Bool = false
     var onApplePay: () -> Void = {}
     var onRemoveRequested: (SavedCard) -> Void = { _ in }
+    var announceProcessing: (String) -> Void = { SheetAnnouncement.post($0) }
 
     private var canPay: Bool { state.canSubmit() && !isLoading }
 
@@ -99,6 +100,14 @@ struct CardFormView: View {
         .payCrossForeground(style.color(\.text))
         .contentShape(Rectangle())
         .onTapGesture { KeypadDismissal.resignFirstResponder() }
+        .onAppear { announceProcessingIfLoading(isLoading) }
+        .onChange(of: isLoading) { announceProcessingIfLoading($0) }
+    }
+
+    private func announceProcessingIfLoading(_ loading: Bool) {
+        if loading {
+            announceProcessing(L("paycross_processing", "Processing payment..."))
+        }
     }
 
     private var newCardFields: some View {
@@ -318,6 +327,7 @@ struct ErrorBanner: View {
         HStack(spacing: 8) {
             // The icon carries the meaning too, so colour is not the only cue.
             Image(systemName: "exclamationmark.triangle.fill")
+                .accessibilityHidden(true)
             Text(message)
         }
         .font(style.font(.footnote))

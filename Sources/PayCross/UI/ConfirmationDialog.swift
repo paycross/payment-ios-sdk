@@ -19,6 +19,7 @@ struct ConfirmationDialog: View {
     let confirm: Choice
     let dismiss: Choice
     var announceAppearance: () -> Void = { SheetAnnouncement.screenChanged() }
+    var announceDismissal: () -> Void = { SheetAnnouncement.screenChanged() }
 
     var body: some View {
         ZStack {
@@ -65,6 +66,7 @@ struct ConfirmationDialog: View {
             announceAppearance()
             titleFocused = true
         }
+        .onDisappear { announceDismissal() }
     }
 
     private func button(_ choice: Choice, isDestructive: Bool) -> some View {
