@@ -157,7 +157,12 @@ final class ReleaseRecordsTests: XCTestCase {
                 XCTAssertEqual(expected[label] ?? row, row, "\(path) differs from the other manifest for \(type)")
                 expected[label] = row
             }
-            let accessed = plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]] ?? []
+            let accessedTypes = plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]]
+            XCTAssertNotNil(accessedTypes, "NSPrivacyAccessedAPITypes is missing from \(path)")
+            if path.hasPrefix("Sources/PayCrossCore/") {
+                XCTAssertFalse(accessedTypes?.isEmpty ?? true, "NSPrivacyAccessedAPITypes is empty in \(path)")
+            }
+            let accessed = accessedTypes ?? []
             for item in accessed {
                 let type = item["NSPrivacyAccessedAPIType"] as? String ?? ""
                 XCTAssertTrue(privacy.contains("`\(type)`"), "the Privacy section does not name an accessed API type from \(path)")
