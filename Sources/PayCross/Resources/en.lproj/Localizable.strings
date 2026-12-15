@@ -76,3 +76,9 @@
 
 /* First %@ is the field's label, second %@ the limit in characters. */
 "paycross_field_max_length" = "%@ must be %@ characters or fewer";
+
+/* VoiceOver announcement when a payment starts processing. Spoken, never drawn. */
+"paycross_processing" = "Processing payment...";
+
+/* VoiceOver name of the 3-D Secure screen that covers the sheet. Spoken, never drawn. */
+"paycross_threeds_title" = "Card verification";
