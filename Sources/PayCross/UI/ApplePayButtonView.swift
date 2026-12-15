@@ -27,6 +27,7 @@ struct ApplePayButtonView: UIViewRepresentable {
         uiView.isEnabled = isEnabled
         uiView.isUserInteractionEnabled = isEnabled
         uiView.alpha = isEnabled ? 1 : 0.4
+        uiView.accessibilityTraits = isEnabled ? .button : [.button, .notEnabled]
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(action: action) }
