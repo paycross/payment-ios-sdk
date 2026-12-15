@@ -61,7 +61,7 @@ struct SavedCardPicker: View {
                     Spacer()
                     if let detail {
                         Text(detail)
-                            .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                            .foregroundStyle(style.secondaryForeground)
                             .font(style.font(.footnote))
                     }
                 }

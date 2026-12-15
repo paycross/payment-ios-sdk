@@ -121,6 +121,20 @@ struct DynamicPalette: Sendable {
     }
 }
 
+enum DefaultColors {
+    static let secondaryText = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.70, alpha: 1) : UIColor(white: 0.30, alpha: 1)
+    }
+    static let error = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.systemRed.resolvedColor(with: traits)
+            : UIColor(red: 189.0 / 255.0, green: 0, blue: 0, alpha: 1)
+    }
+    static let border = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.55, alpha: 1) : UIColor(white: 0.46, alpha: 1)
+    }
+}
+
 struct AppearanceStyle: Sendable, Equatable {
     let resolved: ResolvedAppearance
     let typeSize: TypeSizeStep
@@ -171,6 +185,12 @@ struct AppearanceStyle: Sendable, Equatable {
     ) -> AnyShapeStyle {
         color(role).map { AnyShapeStyle($0) } ?? AnyShapeStyle(fallback)
     }
+
+    var secondaryForeground: AnyShapeStyle {
+        foreground(\.textSecondary, default: Color(DefaultColors.secondaryText))
+    }
+
+    var errorForeground: Color { color(\.error) ?? Color(DefaultColors.error) }
 
     var readOnlyComponent: Color { Color(palette.componentMuted) }
 
@@ -279,7 +299,7 @@ extension View {
         .overlay {
             if let width = style.borderWidth {
                 shape.strokeBorder(
-                    style.color(\.componentBorder) ?? Color(.separator), lineWidth: width
+                    style.color(\.componentBorder) ?? Color(DefaultColors.border), lineWidth: width
                 )
             }
         }
@@ -288,7 +308,7 @@ extension View {
     @ViewBuilder
     func payCrossMutedForeground(_ style: AppearanceStyle, _ isMuted: Bool) -> some View {
         if isMuted {
-            foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+            foregroundStyle(style.secondaryForeground)
         } else {
             self
         }

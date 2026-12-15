@@ -43,7 +43,7 @@ struct CardFormView: View {
                             VStack { Divider() }
                             Text(L("paycross_or_pay_with_card", "Or pay with card"))
                                 .font(style.font(.footnote))
-                                .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                                .foregroundStyle(style.secondaryForeground)
                                 // layoutPriority rather than fixedSize, so the caption wraps at accessibility sizes instead of overflowing.
                                 .layoutPriority(1)
                             VStack { Divider() }
@@ -232,7 +232,7 @@ private struct AmountHeader: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(caption)
                 .font(style.font(.footnote, weight: .medium))
-                .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                .foregroundStyle(style.secondaryForeground)
                 .textCase(.uppercase)
                 // VoiceOver spells uppercase text letter by letter, and the amount label below already says the words.
                 .accessibilityHidden(true)
@@ -269,7 +269,7 @@ private struct LabeledField<Content: View, Trailing: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(style.font(.footnote, weight: .medium))
-                .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                .foregroundStyle(style.secondaryForeground)
                 // Each field's own accessibility label already says these words.
                 .accessibilityHidden(true)
             HStack {
@@ -301,7 +301,7 @@ private struct BrandBadge: View {
     var body: some View {
         Text(brand == .unknown ? "" : brand.displayName)
             .font(style.font(.caption, weight: .semibold))
-            .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+            .foregroundStyle(style.secondaryForeground)
             .payCrossIdentifier(.brand)
     }
 }
@@ -311,7 +311,7 @@ struct ErrorBanner: View {
     let message: String
     var announce: (String) -> Void = { SheetAnnouncement.post($0) }
 
-    private var errorColor: Color { style.color(\.error) ?? Color(.systemRed) }
+    private var errorColor: Color { style.errorForeground }
 
     var body: some View {
         HStack(spacing: 8) {

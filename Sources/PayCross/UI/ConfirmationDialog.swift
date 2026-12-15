@@ -36,7 +36,7 @@ struct ConfirmationDialog: View {
                         .accessibilityFocused($titleFocused)
                     Text(message)
                         .font(style.font(.footnote))
-                        .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                        .foregroundStyle(style.secondaryForeground)
                         .multilineTextAlignment(.center)
                 }
                 .padding(20)
@@ -73,7 +73,7 @@ struct ConfirmationDialog: View {
                 .font(style.font(.body, weight: isDestructive ? .regular : .semibold))
                 .foregroundStyle(
                     isDestructive
-                        ? AnyShapeStyle(style.color(\.error) ?? Color(.systemRed))
+                        ? AnyShapeStyle(style.errorForeground)
                         : style.foreground(\.brand, default: Color.accentColor)
                 )
                 .multilineTextAlignment(.center)
