@@ -39,8 +39,18 @@ final class APIClientTests: XCTestCase {
 
     private let baseURL = URL(string: "https://checkout.test-pay-cross.com/api")!
 
+    override func setUp() {
+        super.setUp()
+        ClientIdentity.reset()
+    }
+
+    override func tearDown() {
+        ClientIdentity.reset()
+        super.tearDown()
+    }
+
     private func makeClient(_ transport: HTTPTransport) -> PayCrossAPIClient {
-        PayCrossAPIClient(baseURL: baseURL, transport: transport, userAgent: "PayCrossSDK-iOS/test")
+        PayCrossAPIClient(baseURL: baseURL, transport: transport, userAgent: "PayCross-iOS/test")
     }
 
     func testStatusRequestShape() async throws {
@@ -51,7 +61,77 @@ final class APIClientTests: XCTestCase {
         let request = await transport.sent[0]
         XCTAssertEqual(request.url?.absoluteString, "https://checkout.test-pay-cross.com/api/status/t1")
         XCTAssertEqual(request.httpMethod, "GET")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "PayCrossSDK-iOS/test")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "PayCross-iOS/test")
+    }
+
+    func testEveryCallCarriesTheUserAgentAndKeepsItsOwnHeaders() async throws {
+        let transport = StubTransport(replies: [
+            .init(body: Data(#"{"session_id":"s1","status":"open"}"#.utf8)),
+            .init(body: Data(#"{"success":true,"transaction_id":"t1"}"#.utf8)),
+            .init(body: Data(#"{"transaction_id":"t1","status":"success"}"#.utf8)),
+            .init(status: 204, body: Data()),
+        ])
+        let client = makeClient(transport)
+        let body = SubmitCardRequest(
+            session: "jwt",
+            card: .newCard(
+                cardholderName: "A PERSON",
+                pan: "4111111111111111",
+                expireMonth: "12",
+                expireYear: "2030",
+                cvv: "123"
+            ),
+            browserInfo: sampleBrowserInfo
+        )
+
+        _ = try await client.session(id: "s1", sessionToken: "jwt-here")
+        _ = try await client.submitCard(body, idempotencyKey: "key-1")
+        _ = try await client.status(transactionID: "t1")
+        try await client.deleteSavedCard(uuid: "u1", sessionToken: "jwt-here")
+
+        let sent = await transport.sent
+        XCTAssertEqual(sent.count, 4)
+        let suffixes = ["/session/s1", "/submit-card", "/status/t1", "/saved-cards/u1"]
+        for (request, suffix) in zip(sent, suffixes) {
+            XCTAssertTrue(
+                request.url?.absoluteString.hasSuffix(suffix) == true,
+                "unexpected URL \(String(describing: request.url))"
+            )
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "PayCross-iOS/test")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
+        }
+        XCTAssertEqual(sent[0].value(forHTTPHeaderField: "Authorization"), "Bearer jwt-here")
+        XCTAssertEqual(sent[3].value(forHTTPHeaderField: "Authorization"), "Bearer jwt-here")
+        XCTAssertEqual(sent[1].value(forHTTPHeaderField: "Idempotency-Key"), "key-1")
+    }
+
+    func testARegistrationMadeAfterTheClientWasBuiltShowsOnItsNextRequest() async throws {
+        let reply = StubTransport.Reply(body: Data(#"{"transaction_id":"t1","status":"success"}"#.utf8))
+        let transport = StubTransport(replies: Array(repeating: reply, count: 5))
+        let client = PayCrossAPIClient(
+            baseURL: baseURL,
+            transport: transport,
+            userAgentProvider: { ClientIdentity.current(platform: "iOS", version: "9.9.9") }
+        )
+
+        _ = try await client.status(transactionID: "t1")
+        ClientIdentity.register(name: "Flutter", version: "0.9.0")
+        _ = try await client.status(transactionID: "t1")
+        ClientIdentity.register(name: "Flutter", version: "0.9.1")
+        _ = try await client.status(transactionID: "t1")
+        ClientIdentity.register(name: "Bad Name", version: "1")
+        _ = try await client.status(transactionID: "t1")
+        ClientIdentity.reset()
+        _ = try await client.status(transactionID: "t1")
+
+        let agents = await transport.sent.map { $0.value(forHTTPHeaderField: "User-Agent") ?? "" }
+        XCTAssertEqual(agents, [
+            "PayCross-iOS/9.9.9",
+            "PayCross-Flutter/0.9.0 PayCross-iOS/9.9.9",
+            "PayCross-Flutter/0.9.1 PayCross-iOS/9.9.9",
+            "PayCross-Flutter/0.9.1 PayCross-iOS/9.9.9",
+            "PayCross-iOS/9.9.9",
+        ])
     }
 
     func testRequestsBypassURLCache() async throws {
