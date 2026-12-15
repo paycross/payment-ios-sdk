@@ -325,6 +325,63 @@ jobs:
           done
           exit $status
 
+      - name: Headings, hints and defaults on the sheet
+        run: |
+          set -euo pipefail
+          # Unit tests cannot see the accessibility tree, so these modifiers are checked in the source.
+          status=0
+          card=Sources/PayCross/UI/CardFormView.swift
+          sheet=Sources/PayCross/UI/FieldGroupsView.swift
+          picker=Sources/PayCross/UI/SavedCardPicker.swift
+          for f in "$card" "$sheet" "$picker"; do
+            test -f "$f" || {
+              echo "::error::$f is gone; this check would pass while checking nothing"
+              exit 1
+            }
+          done
+
+          # Comments and blank lines are stripped first, so the trait is searched within eight lines.
+          for pair in "$card:Text(total)" "$sheet:Text(label)"; do
+            f=${pair%%:*}
+            needle=${pair#*:}
+            heading=$(sed -E 's://.*::' "$f" | grep -vE '^[[:space:]]*$' \
+              | grep -A8 -F "$needle" | grep -cF '.accessibilityAddTraits(.isHeader)' || true)
+            if [ "$heading" -lt 1 ]; then
+              echo "::error::$f: $needle is no longer a heading"
+              status=1
+            fi
+          done
+
+          hidden=$(sed -E 's://.*::' "$picker" | grep -vE '^[[:space:]]*$' \
+            | grep -A7 -F 'Image(systemName: isSelected' | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$hidden" -ne 1 ]; then
+            echo "::error::the radio glyph in $picker is read by VoiceOver; hide it"
+            status=1
+          fi
+          if [ "$(grep -cF '.accessibilityAddTraits(isSelected ? [.isSelected] : [])' "$picker" || true)" -ne 1 ]; then
+            echo "::error::the saved row has lost its selected trait"
+            status=1
+          fi
+          if [ "$(grep -cF '.accessibilityHint(error ?? "")' "$sheet" || true)" -ne 1 ]; then
+            echo "::error::the merchant field's error is no longer a hint on its box"
+            status=1
+          fi
+
+          if grep -rn 'accessibilitySortPriority' Sources/PayCross; then
+            echo "::error::accessibilitySortPriority reorders VoiceOver away from the layout order"
+            status=1
+          fi
+          if grep -rnE 'textSecondary, default:|systemRed|Color\(\.separator\)' --include='*.swift' Sources/PayCross --exclude=AppearanceEnvironment.swift; then
+            echo "::error::a call site has gone back to a default colour that fails contrast"
+            status=1
+          fi
+          uses=$(grep -rhoF 'style.secondaryForeground' Sources/PayCross | wc -l | tr -d ' ' || true)
+          if [ "$uses" -lt 8 ]; then
+            echo "::error::style.secondaryForeground is used $uses times; the default text colour has been bypassed"
+            status=1
+          fi
+          exit $status
+
       - name: The shopper's typing is never cut short
         run: |
           set -euo pipefail
