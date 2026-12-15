@@ -240,6 +240,7 @@ private struct AmountHeader: View {
                 .font(style.font(.largeTitle, weight: .semibold))
                 .monospacedDigit()
                 .accessibilityLabel("\(caption), \(total)")
+                .accessibilityAddTraits(.isHeader)
                 .payCrossIdentifier(.amount)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -56,6 +56,7 @@ struct SavedCardPicker: View {
                                 ? style.foreground(\.brand, default: Color.accentColor)
                                 : style.foreground(\.icon, default: .secondary)
                         )
+                        .accessibilityHidden(true)
                     Text(label)
                         .font(style.font(.body))
                     Spacer()
@@ -66,6 +67,7 @@ struct SavedCardPicker: View {
                     }
                 }
                 .padding(12)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

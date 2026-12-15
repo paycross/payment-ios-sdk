@@ -34,6 +34,7 @@ struct FieldGroupsView: View {
                     } else if let label = group.label(in: language), !label.isEmpty {
                         Text(label)
                             .font(style.font(.subheadline, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
                     }
 
                     ForEach(visible, id: \.name) { field in
@@ -182,6 +183,7 @@ struct FieldRow: View {
         .accessibilityIdentifier(
             PayCrossTestIdentifiers.field(group: groupKey, name: field.name)
         )
+        .accessibilityHint(error ?? "")
     }
 }
 #endif
