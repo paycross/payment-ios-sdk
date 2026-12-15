@@ -304,7 +304,7 @@ jobs:
             status=1
           fi
           # The cardholder TextField is named at its call site, not in NumericField.
-          if [ "$(grep -cF '.accessibilityLabel(cardholderTitle)' "$card")" -ne 1 ]; then
+          if [ "$(grep -cF '.accessibilityLabel(cardholderName)' "$card")" -ne 1 ]; then
             echo "::error::the cardholder field has lost its accessible name; it would announce only its placeholder"
             status=1
           fi

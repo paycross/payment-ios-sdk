@@ -205,7 +205,7 @@ sheet resolved.
 
 | Key | What it paints | `%@` |
 |---|---|---|
-| `paycross_field_required_accessibility` | VoiceOver name of a required server-driven field | the field's label |
+| `paycross_field_required_accessibility` | VoiceOver name of a required field: the four card fields and the server-driven fields marked required | the field's label |
 
 Every field on the form is named to an assistive technology by the words of the
 heading drawn above it, which for a server-driven field is the merchant's own

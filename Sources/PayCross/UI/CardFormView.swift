@@ -103,6 +103,7 @@ struct CardFormView: View {
 
     private var newCardFields: some View {
         let cardholderTitle = L("paycross_cardholder_name", "Cardholder Name")
+        let cardholderName = requiredName(cardholderTitle)
         let cardNumberTitle = L("paycross_card_number", "Card Number")
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -111,7 +112,7 @@ struct CardFormView: View {
                 focus: { cardholderFocused = true }
             ) {
                 TextField(L("paycross_name_on_card", "NAME ON CARD"), text: binding(\.cardholderName, event: CardFormEvent.nameChanged))
-                    .accessibilityLabel(cardholderTitle)
+                    .accessibilityLabel(cardholderName)
                     .textContentType(.name)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.characters)
@@ -124,7 +125,7 @@ struct CardFormView: View {
                 NumericField(
                     placeholder: "1234 5678 9012 3456",
                     text: panBinding,
-                    accessibleName: cardNumberTitle,
+                    accessibleName: requiredName(cardNumberTitle),
                     contentType: .creditCardNumber,
                     identifier: PayCrossTestIdentifiers.cardNumber.rawValue
                 )
@@ -143,13 +144,17 @@ struct CardFormView: View {
         }
     }
 
+    private func requiredName(_ title: String) -> String {
+        L("paycross_field_required_accessibility", "%@, required", title)
+    }
+
     private var expiryField: some View {
         let title = L("paycross_expiry_label", "MM/YY")
         return LabeledField(title: title) {
             NumericField(
                 placeholder: "12/30",
                 text: expiryBinding,
-                accessibleName: title,
+                accessibleName: requiredName(title),
                 identifier: PayCrossTestIdentifiers.expiry.rawValue
             )
         }
@@ -161,7 +166,7 @@ struct CardFormView: View {
             NumericField(
                 placeholder: String(repeating: "•", count: state.cvvBrand.cvvLength),
                 text: cvvBinding,
-                accessibleName: title,
+                accessibleName: requiredName(title),
                 isSecure: true,
                 identifier: PayCrossTestIdentifiers.cvv.rawValue
             )
