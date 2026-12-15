@@ -424,3 +424,9 @@ jobs:
             exit 1
           fi
           echo "ok"
+
+      - name: Every CHANGELOG heading has a link and the newest one is the shipped version
+        run: bash scripts/check-release-records.sh
+
+      - name: The release records check fails on a planted fault
+        run: bash scripts/check-release-records.test.sh

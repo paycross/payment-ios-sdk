@@ -44,6 +44,7 @@ final class PrivacyManifestTests: XCTestCase {
                     "NSPrivacyCollectedDataTypeName",
                     "NSPrivacyCollectedDataTypeEmailAddress",
                     "NSPrivacyCollectedDataTypePhoneNumber",
+                    "NSPrivacyCollectedDataTypePhysicalAddress",
                     "NSPrivacyCollectedDataTypeOtherDataTypes",
                 ],
                 path

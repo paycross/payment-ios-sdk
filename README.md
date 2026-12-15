@@ -10,7 +10,7 @@ sheet. Your app hands it a payment session token and gets a result back.
 ```swift
 .package(
     url: "https://github.com/paycross/payment-ios-sdk.git",
-    .upToNextMinor(from: "0.8.1")
+    .upToNextMinor(from: "0.9.0")
 )
 ```
 
@@ -32,6 +32,63 @@ case .pending(let transactionID, _): … // Outcome unknown. Reconcile server-si
 case .cancelled(let transactionID): …
 }
 ```
+
+## Apple Pay
+
+Apple Pay is on by default. The button is shown when all of these hold:
+
+- `applePayMerchantIdentifier` is set and not blank.
+- The session has loaded.
+- The device can pay with a card in Wallet on Visa, Mastercard, American Express, Discover or JCB.
+- The session does not set `wallets.apple_pay` to `false`.
+
+Your app needs the Apple Pay capability for that merchant identifier. The country is the session's `merchant_country`, and `US` when the session omits it. The payment token is sent as `wallet_token`.
+
+## Privacy
+
+Apple's privacy labels, as both `PrivacyInfo.xcprivacy` files declare them:
+
+| Data type | What it covers | Linked to the user | Used for tracking | Purpose |
+| --- | --- | --- | --- | --- |
+| Payment Info | Card number, expiry, security code, or the Apple Pay token | Yes | No | App Functionality |
+| Name | Cardholder name, and a name the merchant asks for in a field group | Yes | No | App Functionality |
+| Email Address | Only when the merchant asks for it in a field group | Yes | No | App Functionality |
+| Phone Number | Only when the merchant asks for it in a field group | Yes | No | App Functionality |
+| Physical Address | Billing address, only when the merchant asks for it in a field group | Yes | No | App Functionality |
+| Other Data Types | Device type, OS version and model, screen size, time zone, language | Yes | No | App Functionality |
+
+The submit request carries these objects and keys:
+
+| Object | Fields |
+| --- | --- |
+| Request | `session`, `payment_method`, `card`, `wallet_token`, `browser_info`, `field_groups` |
+| card | `saved_uuid`, `cardholder_name`, `pan`, `expire_year`, `expire_month`, `cvv`, `save` |
+| wallet_token | `type`, `data`, `merchant_identifier` |
+| browser_info | `user_agent`, `screen_width`, `screen_height`, `color_depth`, `timezone_offset`, `language`, `accept_header`, `java_enabled`, `javascript_enabled`, `device_type`, `device_os`, `device_model` |
+
+The IP address is not sent; the server reads it from the request.
+
+- Requests go over HTTPS to `https://checkout.pay-cross.com/api` (`.production`) or `https://checkout.test-pay-cross.com/api` (`.sandbox`).
+- The `User-Agent` header is `PayCross-iOS/<version>`.
+- No card data is kept on the device, and nothing is logged. The one `print` is a DEBUG-only contrast check.
+- The SDK does not use the IDFA, IDFV, location, contacts, network state or analytics.
+- Required-reason API `NSPrivacyAccessedAPICategoryUserDefaults`, reason `CA92.1`: PayCrossCore reads the device language list and writes nothing.
+
+Merchant field groups can carry name, email, phone and billing address. They are sent under `field_groups` only when the merchant configures them.
+
+## Accessibility
+
+The payment sheet is designed to meet WCAG 2.1 level AA. That is a design goal checked by automated tests, not a certification.
+
+- Cardholder Name, Card Number, MM/YY and CVV are spoken as `<label>, required`. Amount and group titles are headings.
+- The saved-card radio glyph is hidden, and saved-card rows are at least 44 pt tall.
+- The Apple Pay button says it is unavailable while a payment runs.
+- The 3-D Secure screen is named "Card verification"; its opening and closing are announced, and its fingerprint step is hidden.
+- "Processing payment..." is announced while a payment runs.
+- The banner icon is hidden, and confirmation dialogs announce when they appear and when they go.
+- Default colours meet 4.5:1 for text and 3:1 for borders, in light and dark mode. Merchant colours are not checked.
+
+Not covered: the bank's 3-D Secure page and Apple's payment sheet.
 
 ## Documentation
 

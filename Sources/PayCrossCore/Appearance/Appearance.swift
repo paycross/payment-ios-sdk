@@ -88,7 +88,7 @@ public struct PayCrossShapes: Sendable, Hashable {
     public var cornerRadius: Double?
     /// The Pay button and the Apple Pay button. Unset, the Pay button uses 12 and the Apple Pay button uses 10.
     public var buttonCornerRadius: Double?
-    /// Input and row border thickness. Null draws a 1 pt border; 0 draws none.
+    /// Input and row border thickness. Unset draws a 1 pt border; 0 draws none.
     public var borderWidth: Double?
 
     public init(

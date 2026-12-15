@@ -12,7 +12,7 @@ import PayCrossCore
 public enum PayCrossAPI {
 
     /// The SDK version, stamped into the User-Agent.
-    public static let version = "0.8.1"
+    public static let version = "0.9.0"
 
     static let platform = "iOS"
 
