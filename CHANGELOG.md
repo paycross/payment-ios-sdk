@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Card fields now show a thin border by default; set `borderWidth` to 0 to keep the old look.
+
 ### Removed
 
 - CocoaPods support. Install with Swift Package Manager; 0.8.1 is the last release on CocoaPods trunk.

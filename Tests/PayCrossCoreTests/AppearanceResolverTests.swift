@@ -160,7 +160,7 @@ final class AppearanceResolverTests: XCTestCase {
             XCTAssertNil(palette.buttonLabel)
         }
         XCTAssertNil(resolved.cornerRadius)
-        XCTAssertNil(resolved.borderWidth)
+        XCTAssertEqual(resolved.borderWidth, 1)
         XCTAssertEqual(resolved.themeMode, .system)
         XCTAssertEqual(resolved.sizeScaleFactor, 1)
     }
@@ -344,9 +344,19 @@ final class AppearanceResolverTests: XCTestCase {
 
             XCTAssertNil(resolved.cornerRadius, "cornerRadius \(bad)")
             XCTAssertNil(resolved.buttonCornerRadius, "buttonCornerRadius \(bad)")
-            XCTAssertNil(resolved.borderWidth, "borderWidth \(bad)")
+            XCTAssertEqual(resolved.borderWidth, 1, "borderWidth \(bad)")
             XCTAssertNil(resolved.buttonHeight, "buttonHeight \(bad)")
         }
+    }
+
+    func testAnUnsetBorderWidthDrawsOnePointAndAMerchantsWidthIsKept() {
+        XCTAssertEqual(AppearanceResolver.resolve(appearance: nil).borderWidth, 1)
+        XCTAssertEqual(AppearanceResolver.resolve(appearance: PayCrossAppearance(
+            shapes: PayCrossShapes(borderWidth: 2.5)
+        )).borderWidth, 2.5)
+        XCTAssertEqual(AppearanceResolver.resolve(appearance: PayCrossAppearance(
+            shapes: PayCrossShapes(borderWidth: 0)
+        )).borderWidth, 0)
     }
 
     func testANonsenseButtonRadiusFallsThroughToTheGeneralOne() {
