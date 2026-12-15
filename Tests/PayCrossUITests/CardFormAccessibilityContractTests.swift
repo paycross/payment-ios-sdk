@@ -25,7 +25,7 @@ final class CardFormAccessibilityContractTests: XCTestCase {
         UIHostingController(
             rootView: picker(.newCard).payCrossTypeScale(.unstyled).dynamicTypeSize(size)
         )
-        .sizeThatFits(in: CGSize(width: 350, height: .greatestFiniteMagnitude)).height
+        .sizeThatFits(in: CGSize(width: 350, height: CGFloat.greatestFiniteMagnitude)).height
     }
 
     private func render(_ selection: CardEntrySource, style: AppearanceStyle) -> UIImage {
