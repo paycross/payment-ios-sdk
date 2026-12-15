@@ -642,8 +642,30 @@ enum DeviceInfo {
             screenHeight: Int(bounds.height * scale),
             timezoneOffset: BrowserInfo.timezoneOffsetMinutes(),
             // The backend rejects extension subtags, so the BCP-47 tag is clamped.
-            language: BrowserInfo.clampedLanguageTag(Locale.current.identifier(.bcp47))
+            language: BrowserInfo.clampedLanguageTag(Locale.current.identifier(.bcp47)),
+            deviceType: deviceType(for: UIDevice.current.userInterfaceIdiom),
+            deviceOS: DeviceAttributes.os(systemVersion: UIDevice.current.systemVersion),
+            deviceModel: DeviceAttributes.model(
+                machine: machineIdentifier(),
+                simulatorModel: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
+            )
         )
+    }
+
+    static func deviceType(for idiom: UIUserInterfaceIdiom) -> String? {
+        switch idiom {
+        case .phone: return "phone"
+        case .pad: return "tablet"
+        default: return nil
+        }
+    }
+
+    private static func machineIdentifier() -> String? {
+        var system = utsname()
+        guard uname(&system) == 0 else { return nil }
+        let bytes = withUnsafeBytes(of: system.machine) { Array($0) }
+        let end = bytes.firstIndex(of: 0) ?? bytes.count
+        return String(decoding: bytes[..<end], as: UTF8.self)
     }
 
     static let defaultUserAgent =
