@@ -386,6 +386,57 @@ final class APIClientTests: XCTestCase {
         XCTAssertFalse(json.keys.contains("ip_address"), "ip_address must be absent, not null")
     }
 
+    func testTheSubmitBodyCarriesTheDeviceFieldsOnlyWhenKnown() async throws {
+        let base = [
+            "user_agent", "screen_width", "screen_height", "color_depth", "timezone_offset",
+            "language", "accept_header", "java_enabled", "javascript_enabled",
+        ]
+        let plain = BrowserInfo(
+            userAgent: "test-agent", screenWidth: 390, screenHeight: 844,
+            timezoneOffset: -120, language: "en-GB"
+        )
+        let full = BrowserInfo(
+            userAgent: "test-agent", screenWidth: 390, screenHeight: 844,
+            timezoneOffset: -120, language: "en-GB",
+            deviceType: "phone", deviceOS: "iOS 17.4", deviceModel: "iPhone16,1"
+        )
+        let osOnly = BrowserInfo(
+            userAgent: "test-agent", screenWidth: 390, screenHeight: 844,
+            timezoneOffset: -120, language: "en-GB", deviceOS: "iOS 17.4"
+        )
+        let cases: [(name: String, info: BrowserInfo, device: [String: String])] = [
+            ("no device value", plain, [:]),
+            ("all three", full, ["device_type": "phone", "device_os": "iOS 17.4", "device_model": "iPhone16,1"]),
+            ("OS only", osOnly, ["device_os": "iOS 17.4"]),
+        ]
+
+        for (name, info, device) in cases {
+            let transport = StubTransport(json: #"{"success":true,"transaction_id":"t1"}"#)
+            let body = SubmitCardRequest(
+                session: "jwt",
+                card: .newCard(
+                    cardholderName: "A PERSON",
+                    pan: "4111111111111111",
+                    expireMonth: "12",
+                    expireYear: "2030",
+                    cvv: "123"
+                ),
+                browserInfo: info
+            )
+            _ = try await makeClient(transport).submitCard(body, idempotencyKey: "key-1")
+
+            let request = await transport.sent[0]
+            let json = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+            )
+            let browser = try XCTUnwrap(json["browser_info"] as? [String: Any], name)
+            XCTAssertEqual(Set(browser.keys), Set(base).union(device.keys), name)
+            for (key, value) in device {
+                XCTAssertEqual(browser[key] as? String, value, "\(name): \(key)")
+            }
+        }
+    }
+
     func testBrowserInfoEncodesIPAddressWhenPresent() throws {
         let info = BrowserInfo(
             userAgent: "test-agent", ipAddress: "192.0.2.1", screenWidth: 390,
