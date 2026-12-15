@@ -1,6 +1,6 @@
 #if os(iOS)
 import XCTest
-@testable import PayCross
+@testable @_spi(PayCrossWrapper) import PayCross
 @testable import PayCrossCore
 
 @MainActor
@@ -50,6 +50,34 @@ final class VersionTests: XCTestCase {
             "the fallback agent ends with the platform token: \(DeviceInfo.defaultUserAgent)"
         )
         XCTAssertFalse(DeviceInfo.defaultUserAgent.contains("PayCrossSDK"))
+    }
+
+    func testAWrapperRegisteredThroughTheSPIShowsOnTheSheetsRequest() async throws {
+        PayCrossAPI.registerWrapper(name: "Flutter", version: "0.9.0")
+        PayCrossAPI.configure(environment: .sandbox)
+        PayCrossAPI.configure(environment: .sandbox)
+        PayCrossAPI.registerWrapper(name: "bad name!", version: "1")
+        let transport = StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#)
+        let model = PaymentSheetModel(
+            sessionToken: "header.payload.signature",
+            claims: SessionClaims(
+                sessionID: "sess_1", merchantID: "m1", customerID: "c1", brandingID: nil,
+                amount: Amount(minorUnits: 2599, currencyCode: "EUR"), expiresAt: nil
+            ),
+            configuration: Configuration(
+                environment: .sandbox, testCardPrefill: nil, applePayMerchantIdentifier: nil
+            ),
+            transport: transport
+        )
+
+        await model.load()
+
+        let sent = await transport.sent
+        let request = try XCTUnwrap(sent.first, "the session was never fetched")
+        XCTAssertEqual(
+            request.value(forHTTPHeaderField: "User-Agent"),
+            "PayCross-Flutter/0.9.0 PayCross-iOS/\(PayCrossAPI.version)"
+        )
     }
 }
 #endif

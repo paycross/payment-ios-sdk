@@ -114,6 +114,29 @@ jobs:
           done
           exit $status
 
+      - name: The wrapper registration stays SPI
+        run: |
+          set -euo pipefail
+          file=Sources/PayCross/PayCrossAPI.swift
+          test -f "$file" || {
+            echo "::error::$file is gone; this check would pass while checking nothing"
+            exit 1
+          }
+          if [ "$(grep -cE 'func registerWrapper\(' "$file" || true)" -ne 1 ]; then
+            echo "::error::expected exactly one registerWrapper in $file"
+            exit 1
+          fi
+          line=$(grep -nE 'func registerWrapper\(' "$file" | cut -d: -f1)
+          if ! sed -n "${line}p" "$file" | grep -qE '^[[:space:]]*public static func registerWrapper\('; then
+            echo "::error::registerWrapper must be declared public static"
+            exit 1
+          fi
+          if [ "$(sed -n "$((line - 1))p" "$file" | tr -d '[:space:]')" != '@_spi(PayCrossWrapper)' ]; then
+            echo "::error::registerWrapper is public API: it must carry @_spi(PayCrossWrapper) on the line before it"
+            exit 1
+          fi
+          echo "ok"
+
       - name: No card data may reach disk
         run: |
           set -euo pipefail
