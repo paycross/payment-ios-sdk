@@ -41,6 +41,8 @@ package actor PaymentFlowRunner {
     private var state: PaymentFlowState
     private var presentationTask: Task<Void, Never>?
     private var skipNextSleep = false
+    private var cancelIgnored = false
+    private var stepDismissed = false
     /// The server's last rejection text. Never shown to the shopper, as it can name internal fields.
     package private(set) var lastServerDiagnostic: String?
     /// Whether the server answered the submit. A run with no answer keeps its Idempotency-Key for the next Pay.
@@ -72,14 +74,28 @@ package actor PaymentFlowRunner {
     /// Polls an existing transaction to its terminal state without submitting it again.
     package func resume(transactionID: String) async -> FlowOutcome {
         // WHY: the payment may still complete, so the caller's cancel must not end the run; the work is detached.
-        await Task { await self.resumePolling(transactionID: transactionID) }.value
+        await runDetached { await self.resumePolling(transactionID: transactionID) }
     }
 
     package func run(_ request: SubmitCardRequest, idempotencyKey: String? = nil) async -> FlowOutcome {
         if Task.isCancelled { return await stopped() }
         let key = idempotencyKey ?? client.newIdempotencyKey()
         // WHY: once the submit may have been received, the caller's cancel must not end the run; the work is detached.
-        return await Task { await self.submitAndPoll(request, idempotencyKey: key) }.value
+        return await runDetached { await self.submitAndPoll(request, idempotencyKey: key) }
+    }
+
+    private func runDetached(_ body: @escaping @Sendable () async -> FlowOutcome) async -> FlowOutcome {
+        cancelIgnored = false
+        stepDismissed = false
+        return await withTaskCancellationHandler {
+            await Task { await body() }.value
+        } onCancel: {
+            Task { await self.markCancelIgnored() }
+        }
+    }
+
+    private func markCancelIgnored() {
+        cancelIgnored = true
     }
 
     private func resumePolling(transactionID: String) async -> FlowOutcome {
@@ -193,6 +209,8 @@ package actor PaymentFlowRunner {
         let effects = PaymentFlowReducer.reduce(
             state: &state, event: .pollDeadlineReached, messages: messages
         )
+        // WHY: an ignored cancel ends the poll without a dismiss, so the 3DS step is closed here unless a dismiss already ran.
+        if cancelIgnored && !stepDismissed { await presenter.dismiss() }
         return await apply(effects)
             ?? .finished(.pending(transactionID: transactionID, reason: .pollTimeout))
     }
@@ -224,6 +242,7 @@ package actor PaymentFlowRunner {
         for effect in effects {
             switch effect {
             case .dismiss3DS:
+                stepDismissed = true
                 await presenter.dismiss()
 
             case .present3DS(let step):
