@@ -560,7 +560,9 @@ final class PaymentFlowRunnerTests: XCTestCase {
         let request = sampleRequest
         let outcome = await scheduler.runUntilCancelled { await runner.run(request) }
 
-        XCTAssertEqual(outcome, .finished(.succeeded))
+        guard case .finished(.succeeded) = outcome else {
+            return XCTFail("a cancel once the submit was sent must not end the payment; got \(outcome)")
+        }
         let submits = await transport.submitCount
         XCTAssertEqual(
             submits, 2,
