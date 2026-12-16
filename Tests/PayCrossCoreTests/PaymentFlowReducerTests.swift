@@ -358,6 +358,8 @@ final class PaymentFlowReducerTests: XCTestCase {
 
     func testLimitsMatchTheKotlin() {
         XCTAssertEqual(FlowLimits.maxSubmitAttempts, 5)
+        XCTAssertEqual(FlowLimits.fastPollInterval, .milliseconds(1000))
+        XCTAssertEqual(FlowLimits.fastPollWindow, .seconds(15))
         XCTAssertEqual(FlowLimits.pollInterval, .milliseconds(2000))
         XCTAssertEqual(FlowLimits.pollDeadline, .seconds(480))
     }

@@ -40,8 +40,11 @@ package actor PaymentFlowRunner {
     private let scheduler: any FlowScheduler
     private var state: PaymentFlowState
     private var presentationTask: Task<Void, Never>?
+    private var skipNextSleep = false
     /// The server's last rejection text. Never shown to the shopper, as it can name internal fields.
     package private(set) var lastServerDiagnostic: String?
+    /// Whether the server answered the submit. A run with no answer keeps its Idempotency-Key for the next Pay.
+    package private(set) var serverResponded = false
 
     /// Called with the transaction id as soon as the flow has one.
     private let onTransactionID: @Sendable (String) async -> Void
@@ -68,13 +71,25 @@ package actor PaymentFlowRunner {
 
     /// Polls an existing transaction to its terminal state without submitting it again.
     package func resume(transactionID: String) async -> FlowOutcome {
+        // WHY: the payment may still complete, so the caller's cancel must not end the run; the work is detached.
+        await Task { await self.resumePolling(transactionID: transactionID) }.value
+    }
+
+    package func run(_ request: SubmitCardRequest, idempotencyKey: String? = nil) async -> FlowOutcome {
+        if Task.isCancelled { return await stopped() }
+        let key = idempotencyKey ?? client.newIdempotencyKey()
+        // WHY: once the submit may have been received, the caller's cancel must not end the run; the work is detached.
+        return await Task { await self.submitAndPoll(request, idempotencyKey: key) }.value
+    }
+
+    private func resumePolling(transactionID: String) async -> FlowOutcome {
         state.transactionID = transactionID
         await onTransactionID(transactionID)
         return await poll(transactionID: transactionID)
     }
 
-    package func run(_ request: SubmitCardRequest) async -> FlowOutcome {
-        switch await submitWithRetry(request) {
+    private func submitAndPoll(_ request: SubmitCardRequest, idempotencyKey: String) async -> FlowOutcome {
+        switch await submitWithRetry(request, idempotencyKey: idempotencyKey) {
         case .failure(let message):
             return .reArmForm(message: message)
         case .cancelled:
@@ -94,8 +109,7 @@ package actor PaymentFlowRunner {
         case cancelled
     }
 
-    private func submitWithRetry(_ request: SubmitCardRequest) async -> SubmitResult {
-        let idempotencyKey = client.newIdempotencyKey()
+    private func submitWithRetry(_ request: SubmitCardRequest, idempotencyKey: String) async -> SubmitResult {
 
         for _ in 0..<FlowLimits.maxSubmitAttempts {
             if Task.isCancelled { return .cancelled }
@@ -103,11 +117,13 @@ package actor PaymentFlowRunner {
             let response: SubmitCardResponse
             do {
                 response = try await client.submitCard(request, idempotencyKey: idempotencyKey)
+                serverResponded = true
             } catch let error as PayCrossError {
                 // Not retried: the request may already have been received.
                 if case .transport = error {
                     return .failure(messages.networkError)
                 }
+                serverResponded = true
                 lastServerDiagnostic = error.serverMessage
                 return .failure(messages.submissionFailed)
             } catch {
@@ -157,9 +173,18 @@ package actor PaymentFlowRunner {
                 // Transient, so polling continues until the deadline.
             }
 
+            if skipNextSleep {
+                skipNextSleep = false
+                continue
+            }
+
+            let interval = await scheduler.elapsed() - start < FlowLimits.fastPollWindow
+                ? FlowLimits.fastPollInterval
+                : FlowLimits.pollInterval
+
             // A cancelled sleep returns at once, so the error must not be swallowed.
             do {
-                try await scheduler.sleep(for: FlowLimits.pollInterval)
+                try await scheduler.sleep(for: interval)
             } catch {
                 return await stopped()
             }
@@ -182,6 +207,10 @@ package actor PaymentFlowRunner {
 
     // Both outcomes are handled alike: the server owns the verdict, and polling surfaces it.
     private func threeDSResolved(_ outcome: ThreeDSOutcome) async {
+        // WHY: a challenge that failed to load gives no verdict to wait for, so the next status check runs without its sleep.
+        if outcome == .failed {
+            skipNextSleep = true
+        }
         let effects = PaymentFlowReducer.reduce(
             state: &state, event: .threeDSCompleted, messages: messages
         )

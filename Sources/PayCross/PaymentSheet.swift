@@ -163,6 +163,7 @@ final class PaymentSheetModel: ObservableObject {
     private var sessionDeadlineTask: Task<Void, Never>?
     private(set) var removalTask: Task<Void, Never>?
     private(set) var lastTransactionID: String?
+    private var keyedAttempt: (key: String, card: CardData, fieldValues: [String: [String: String]])?
     var threeDSPresenter: (any ThreeDSPresenting)?
     private let walletAuthorizer: (any WalletAuthorizing)?
 
@@ -229,12 +230,23 @@ final class PaymentSheetModel: ObservableObject {
         // The form must not wait on WebKit; the user agent is read at submit.
         DeviceInfo.startReadingUserAgent()
 
-        let response = try? await makeClient()
+        var response = try? await makeClient()
             .session(id: claims.sessionID, sessionToken: sessionToken)
 
         // Ahead of the switch on purpose: the `.resume` branch builds a runner,
         // and a runner is handed its sentences at construction.
         installLanguage(session: response?.data?.locale)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        while case .awaitTransaction = SessionResolver.resolve(response, claims: claims),
+              clock.now - started < FlowLimits.pollDeadline {
+            do { try await clock.sleep(for: FlowLimits.pollInterval) } catch { return }
+            if let fresh = try? await makeClient()
+                .session(id: claims.sessionID, sessionToken: sessionToken) {
+                response = fresh
+            }
+        }
 
         switch SessionResolver.resolve(response, claims: claims) {
         case .finish(let result):
@@ -253,6 +265,10 @@ final class PaymentSheetModel: ObservableObject {
                 applySessionData(response?.data)
                 reArm(with: message)
             }
+
+        case .awaitTransaction:
+            isPreparing = false
+            finish(.pending(transactionID: nil, reason: .pollTimeout))
 
         case .showForm(let data):
             applySessionData(data)
@@ -373,6 +389,7 @@ final class PaymentSheetModel: ObservableObject {
     }
 
     func cancel() {
+        guard !isLoading else { return }
         paymentTask?.cancel()
         paymentTask = nil
         finish(.cancelled(transactionID: lastTransactionID))
@@ -522,6 +539,10 @@ final class PaymentSheetModel: ObservableObject {
 
     private func runFlow(with card: CardData) async -> FlowOutcome {
         let runner = makeRunner()
+        let reusedKey = keyedAttempt.flatMap { attempt in
+            attempt.card == card && attempt.fieldValues == fieldValues ? attempt.key : nil
+        }
+        let idempotencyKey = reusedKey ?? makeClient().newIdempotencyKey()
         let request = SubmitCardRequest(
             session: sessionToken,
             card: card,
@@ -531,7 +552,10 @@ final class PaymentSheetModel: ObservableObject {
                 groups: activeFieldGroups, values: fieldValues
             ).nilIfEmpty
         )
-        return await runner.run(request)
+        let outcome = await runner.run(request, idempotencyKey: idempotencyKey)
+        let responded = await runner.serverResponded
+        keyedAttempt = responded ? nil : (key: idempotencyKey, card: card, fieldValues: fieldValues)
+        return outcome
     }
 
     private func runFlow(with walletToken: WalletToken) async -> FlowOutcome {
@@ -725,8 +749,8 @@ struct PaymentSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    // Never disabled, so a shopper whose challenge never returns can still cancel.
                     Button(L("paycross_cancel", "Cancel")) { model.isConfirmingCancel = true }
+                        .disabled(model.isLoading)
                         .payCrossIdentifier(PayCrossTestIdentifiers.cancel)
                         .accessibilityFocused($cancelFocused)
                 }

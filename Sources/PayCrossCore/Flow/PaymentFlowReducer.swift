@@ -2,6 +2,8 @@ import Foundation
 
 package enum FlowLimits {
     package static let maxSubmitAttempts = 5
+    package static let fastPollInterval: Duration = .milliseconds(1000)
+    package static let fastPollWindow: Duration = .seconds(15)
     package static let pollInterval: Duration = .milliseconds(2000)
     package static let pollDeadline: Duration = .seconds(480)
 }

@@ -34,6 +34,7 @@ struct SavedCardPicker: View {
                 action: { onSelect(.newCard) }
             )
         }
+        .disabled(isPaying)
         .payCrossContainerIdentifier(.savedCards)
     }
 

@@ -30,13 +30,9 @@ final class SessionResolutionTests: XCTestCase {
         XCTAssertEqual(resolution, .resume(transactionID: "txn_1"))
     }
 
-    func testCompletedSessionWithNoTransactionFinishesSuccessfully() {
+    func testCompletedSessionWithNoTransactionAwaitsItsID() {
         let resolution = SessionResolver.resolve(session(status: "completed"), claims: claims)
-        XCTAssertEqual(resolution, .finish(.succeeded(
-            transactionID: "", status: "success",
-            amount: Amount(minorUnits: 2599, currencyCode: "EUR"),
-            savedCardToken: nil
-        )))
+        XCTAssertEqual(resolution, .awaitTransaction)
     }
 
     func testCompletedSessionNeverShowsTheForm() {
@@ -101,11 +97,7 @@ final class SessionResolutionTests: XCTestCase {
         )
         XCTAssertEqual(
             SessionResolver.resolve(session(status: "completed", latest: "  "), claims: claims),
-            .finish(.succeeded(
-                transactionID: "", status: "success",
-                amount: Amount(minorUnits: 2599, currencyCode: "EUR"),
-                savedCardToken: nil
-            ))
+            .awaitTransaction
         )
     }
 

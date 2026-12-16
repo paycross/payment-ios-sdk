@@ -74,27 +74,30 @@ final class CancelledTransactionIDTests: XCTestCase {
         return await box.value
     }
 
-    func testCancellingAPaymentInFlightNamesItsTransaction() async {
+    func testCancellingAPaymentInFlightIsIgnored() async {
         let transport = StubTransport(replies: [
             .init(body: Data(#"{"success":true,"transaction_id":"txn_live"}"#.utf8)),
             .init(body: Data(#"{"transaction_id":"txn_live","status":"pending"}"#.utf8))
         ])
         let model = makeModel(transport: transport)
         typeACard(into: model)
+        let reported = expectation(description: "the sheet must not report a result")
+        reported.isInverted = true
 
-        let outcome = await result(of: model) {
-            model.pay()
-            await transport.hasBeenAsked(for: 2)
-            XCTAssertNotNil(
-                model.lastTransactionID, "the flow never reported a transaction id"
-            )
-            model.cancel()
+        Task { @MainActor in
+            _ = await model.awaitResult()
+            reported.fulfill()
         }
 
-        XCTAssertEqual(
-            outcome, .cancelled(transactionID: "txn_live"),
-            "a shopper who walks away mid-payment leaves a transaction to reconcile"
+        model.pay()
+        await transport.hasBeenAsked(for: 2)
+        XCTAssertNotNil(
+            model.lastTransactionID, "the flow never reported a transaction id"
         )
+        model.cancel()
+
+        XCTAssertTrue(model.isLoading, "a payment that may still complete must not be cancelled from the sheet")
+        await fulfillment(of: [reported], timeout: 1)
     }
 
     func testCancellingBeforePayingNamesNothing() async {

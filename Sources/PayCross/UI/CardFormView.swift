@@ -136,6 +136,7 @@ struct CardFormView: View {
                     text: panBinding,
                     accessibleName: requiredName(cardNumberTitle),
                     contentType: .creditCardNumber,
+                    isEnabled: !isLoading,
                     identifier: PayCrossTestIdentifiers.cardNumber.rawValue
                 )
             }
@@ -164,6 +165,7 @@ struct CardFormView: View {
                 placeholder: "12/30",
                 text: expiryBinding,
                 accessibleName: requiredName(title),
+                isEnabled: !isLoading,
                 identifier: PayCrossTestIdentifiers.expiry.rawValue
             )
         }
@@ -177,6 +179,7 @@ struct CardFormView: View {
                 text: cvvBinding,
                 accessibleName: requiredName(title),
                 isSecure: true,
+                isEnabled: !isLoading,
                 identifier: PayCrossTestIdentifiers.cvv.rawValue
             )
         }
