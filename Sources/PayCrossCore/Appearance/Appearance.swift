@@ -43,7 +43,7 @@ public struct PayCrossColors: Sendable, Hashable {
     public var surface: PayCrossColor?
     /// Background of the inputs, the stored-card rows and the field groups.
     public var component: PayCrossColor?
-    /// Input and row borders. Only drawn when `PayCrossShapes.borderWidth` is set.
+    /// Input and row borders, drawn at `PayCrossShapes.borderWidth`.
     public var componentBorder: PayCrossColor?
     /// Primary text.
     public var text: PayCrossColor?
@@ -88,7 +88,7 @@ public struct PayCrossShapes: Sendable, Hashable {
     public var cornerRadius: Double?
     /// The Pay button and the Apple Pay button. Unset, the Pay button uses 12 and the Apple Pay button uses 10.
     public var buttonCornerRadius: Double?
-    /// Input and row border thickness. Null draws no border.
+    /// Input and row border thickness. Unset draws a 1 pt border; 0 draws none.
     public var borderWidth: Double?
 
     public init(

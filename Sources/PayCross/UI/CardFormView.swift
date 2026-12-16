@@ -21,6 +21,7 @@ struct CardFormView: View {
     var showsApplePayButton: Bool = false
     var onApplePay: () -> Void = {}
     var onRemoveRequested: (SavedCard) -> Void = { _ in }
+    var announceProcessing: (String) -> Void = { SheetAnnouncement.post($0) }
 
     private var canPay: Bool { state.canSubmit() && !isLoading }
 
@@ -43,7 +44,7 @@ struct CardFormView: View {
                             VStack { Divider() }
                             Text(L("paycross_or_pay_with_card", "Or pay with card"))
                                 .font(style.font(.footnote))
-                                .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                                .foregroundStyle(style.secondaryForeground)
                                 // layoutPriority rather than fixedSize, so the caption wraps at accessibility sizes instead of overflowing.
                                 .layoutPriority(1)
                             VStack { Divider() }
@@ -99,10 +100,19 @@ struct CardFormView: View {
         .payCrossForeground(style.color(\.text))
         .contentShape(Rectangle())
         .onTapGesture { KeypadDismissal.resignFirstResponder() }
+        .onAppear { announceProcessingIfLoading(isLoading) }
+        .onChange(of: isLoading) { announceProcessingIfLoading($0) }
+    }
+
+    private func announceProcessingIfLoading(_ loading: Bool) {
+        if loading {
+            announceProcessing(L("paycross_processing", "Processing payment..."))
+        }
     }
 
     private var newCardFields: some View {
         let cardholderTitle = L("paycross_cardholder_name", "Cardholder Name")
+        let cardholderName = requiredName(cardholderTitle)
         let cardNumberTitle = L("paycross_card_number", "Card Number")
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -111,7 +121,7 @@ struct CardFormView: View {
                 focus: { cardholderFocused = true }
             ) {
                 TextField(L("paycross_name_on_card", "NAME ON CARD"), text: binding(\.cardholderName, event: CardFormEvent.nameChanged))
-                    .accessibilityLabel(cardholderTitle)
+                    .accessibilityLabel(cardholderName)
                     .textContentType(.name)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.characters)
@@ -124,7 +134,7 @@ struct CardFormView: View {
                 NumericField(
                     placeholder: "1234 5678 9012 3456",
                     text: panBinding,
-                    accessibleName: cardNumberTitle,
+                    accessibleName: requiredName(cardNumberTitle),
                     contentType: .creditCardNumber,
                     identifier: PayCrossTestIdentifiers.cardNumber.rawValue
                 )
@@ -143,13 +153,17 @@ struct CardFormView: View {
         }
     }
 
+    private func requiredName(_ title: String) -> String {
+        L("paycross_field_required_accessibility", "%@, required", title)
+    }
+
     private var expiryField: some View {
         let title = L("paycross_expiry_label", "MM/YY")
         return LabeledField(title: title) {
             NumericField(
                 placeholder: "12/30",
                 text: expiryBinding,
-                accessibleName: title,
+                accessibleName: requiredName(title),
                 identifier: PayCrossTestIdentifiers.expiry.rawValue
             )
         }
@@ -161,7 +175,7 @@ struct CardFormView: View {
             NumericField(
                 placeholder: String(repeating: "•", count: state.cvvBrand.cvvLength),
                 text: cvvBinding,
-                accessibleName: title,
+                accessibleName: requiredName(title),
                 isSecure: true,
                 identifier: PayCrossTestIdentifiers.cvv.rawValue
             )
@@ -227,7 +241,7 @@ private struct AmountHeader: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(caption)
                 .font(style.font(.footnote, weight: .medium))
-                .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                .foregroundStyle(style.secondaryForeground)
                 .textCase(.uppercase)
                 // VoiceOver spells uppercase text letter by letter, and the amount label below already says the words.
                 .accessibilityHidden(true)
@@ -235,6 +249,7 @@ private struct AmountHeader: View {
                 .font(style.font(.largeTitle, weight: .semibold))
                 .monospacedDigit()
                 .accessibilityLabel("\(caption), \(total)")
+                .accessibilityAddTraits(.isHeader)
                 .payCrossIdentifier(.amount)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -264,7 +279,7 @@ private struct LabeledField<Content: View, Trailing: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(style.font(.footnote, weight: .medium))
-                .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                .foregroundStyle(style.secondaryForeground)
                 // Each field's own accessibility label already says these words.
                 .accessibilityHidden(true)
             HStack {
@@ -296,7 +311,7 @@ private struct BrandBadge: View {
     var body: some View {
         Text(brand == .unknown ? "" : brand.displayName)
             .font(style.font(.caption, weight: .semibold))
-            .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+            .foregroundStyle(style.secondaryForeground)
             .payCrossIdentifier(.brand)
     }
 }
@@ -306,12 +321,13 @@ struct ErrorBanner: View {
     let message: String
     var announce: (String) -> Void = { SheetAnnouncement.post($0) }
 
-    private var errorColor: Color { style.color(\.error) ?? Color(.systemRed) }
+    private var errorColor: Color { style.errorForeground }
 
     var body: some View {
         HStack(spacing: 8) {
             // The icon carries the meaning too, so colour is not the only cue.
             Image(systemName: "exclamationmark.triangle.fill")
+                .accessibilityHidden(true)
             Text(message)
         }
         .font(style.font(.footnote))

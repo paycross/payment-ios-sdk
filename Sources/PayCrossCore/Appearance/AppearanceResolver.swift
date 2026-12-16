@@ -122,7 +122,7 @@ extension AppearanceResolver {
             buttonCornerRadius: dimension(appearance.primaryButton.cornerRadius)
                 ?? dimension(appearance.shapes.buttonCornerRadius)
                 ?? dimension(appearance.shapes.cornerRadius),
-            borderWidth: dimension(appearance.shapes.borderWidth),
+            borderWidth: dimension(appearance.shapes.borderWidth) ?? 1,
             buttonHeight: dimension(appearance.primaryButton.height),
             sizeScaleFactor: clamped(appearance.typography.sizeScaleFactor)
         )

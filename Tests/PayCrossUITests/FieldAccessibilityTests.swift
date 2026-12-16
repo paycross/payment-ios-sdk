@@ -32,7 +32,7 @@ final class FieldAccessibilityTests: XCTestCase {
 
     func testTheCardNumberIsSpokenAsItsHeadingNotItsExampleDigits() throws {
         let spoken = spokenNames(in: hostForm())
-        XCTAssertEqual(spoken[PayCrossTestIdentifiers.cardNumber.rawValue], "Card Number")
+        XCTAssertEqual(spoken[PayCrossTestIdentifiers.cardNumber.rawValue], "Card Number, required")
         XCTAssertNotEqual(
             spoken[PayCrossTestIdentifiers.cardNumber.rawValue], "1234 5678 9012 3456",
             "the card number is announcing its placeholder again"
@@ -41,16 +41,17 @@ final class FieldAccessibilityTests: XCTestCase {
 
     func testTheExpiryAndTheSecurityCodeAreSpokenAsTheirHeadings() throws {
         let spoken = spokenNames(in: hostForm())
-        XCTAssertEqual(spoken[PayCrossTestIdentifiers.expiry.rawValue], "MM/YY")
-        XCTAssertEqual(spoken[PayCrossTestIdentifiers.cvv.rawValue], "CVV")
+        XCTAssertEqual(spoken[PayCrossTestIdentifiers.expiry.rawValue], "MM/YY, required")
+        XCTAssertEqual(spoken[PayCrossTestIdentifiers.cvv.rawValue], "CVV, required")
     }
 
     func testTheCardFieldsSpokenNamesFollowTheSheetsLanguage() throws {
         SheetLanguage.install(LocaleResolution.resolve(override: "fr"))
         let spoken = spokenNames(in: hostForm())
 
-        XCTAssertEqual(spoken[PayCrossTestIdentifiers.cardNumber.rawValue], "Numéro de carte")
-        XCTAssertEqual(spoken[PayCrossTestIdentifiers.expiry.rawValue], "MM/AA")
+        XCTAssertEqual(spoken[PayCrossTestIdentifiers.cardNumber.rawValue], "Numéro de carte, obligatoire")
+        XCTAssertEqual(spoken[PayCrossTestIdentifiers.expiry.rawValue], "MM/AA, obligatoire")
+        XCTAssertEqual(spoken[PayCrossTestIdentifiers.cvv.rawValue], "CVV, obligatoire")
     }
 
     // MARK: - The server-driven fields, as the row computes them

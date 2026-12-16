@@ -12,6 +12,7 @@ final class AccessibilityFloorTests: XCTestCase {
 
     override func tearDown() async throws {
         host.release()
+        SheetLanguage.reset()
         try await super.tearDown()
     }
 
@@ -155,6 +156,46 @@ final class AccessibilityFloorTests: XCTestCase {
         XCTAssertEqual(announced, 1)
     }
 
+    func testAPaymentStartingIsAnnouncedOnceAndItsEndIsNot() throws {
+        SheetLanguage.install(LocaleResolution.resolve(override: "en"))
+        var spoken: [String] = []
+        let box = LoadingBox()
+        _ = host(LoadingHost(box: box) { spoken.append($0) })
+        XCTAssertEqual(spoken, [], "nothing is announced while the form is idle")
+
+        box.isLoading = true
+        host.settle()
+        XCTAssertEqual(spoken, ["Processing payment..."])
+
+        box.isLoading = false
+        host.settle()
+        XCTAssertEqual(spoken, ["Processing payment..."], "the end of a payment must not be announced")
+    }
+
+    func testAFormThatAppearsAlreadyLoadingAnnouncesItOnce() throws {
+        SheetLanguage.install(LocaleResolution.resolve(override: "fr"))
+        var spoken: [String] = []
+        let box = LoadingBox()
+        box.isLoading = true
+        _ = host(LoadingHost(box: box) { spoken.append($0) })
+        XCTAssertEqual(spoken, ["Traitement du paiement..."])
+
+        host.settle()
+        XCTAssertEqual(spoken, ["Traitement du paiement..."], "a resumed payment must be announced once")
+    }
+
+    func testAConfirmationTellsVoiceOverItWentAway() throws {
+        var dismissed = 0
+        let box = ShownBox()
+        box.isShown = true
+        _ = host(DialogHost(box: box) { dismissed += 1 })
+        XCTAssertEqual(dismissed, 0)
+
+        box.isShown = false
+        host.settle()
+        XCTAssertEqual(dismissed, 1, "a confirmation that goes away must tell VoiceOver")
+    }
+
     // MARK: - Helpers
 
     private static func scaledStyle(_ factor: Double) -> AppearanceStyle {
@@ -235,6 +276,59 @@ private struct BannerHost: View {
 
     var body: some View {
         ErrorBanner(message: messages.value, announce: announce)
+    }
+}
+
+@MainActor
+private final class LoadingBox: ObservableObject {
+    @Published var isLoading = false
+}
+
+private struct LoadingHost: View {
+    @ObservedObject var box: LoadingBox
+    let announceProcessing: (String) -> Void
+    @State var state = CardFormState()
+    @State var fieldValues: [String: [String: String]] = [:]
+    @State var optedInGroups: Set<String> = []
+
+    var body: some View {
+        CardFormView(
+            state: $state,
+            amount: Amount(minorUnits: 2599, currencyCode: "EUR"),
+            allowsSaving: false,
+            isLoading: box.isLoading,
+            fieldGroups: [],
+            fieldValues: $fieldValues,
+            optedInGroups: $optedInGroups,
+            fieldErrors: [],
+            language: SheetLanguage.tag,
+            onPay: {},
+            announceProcessing: announceProcessing
+        )
+    }
+}
+
+@MainActor
+private final class ShownBox: ObservableObject {
+    @Published var isShown = false
+}
+
+private struct DialogHost: View {
+    @ObservedObject var box: ShownBox
+    let announceDismissal: () -> Void
+
+    var body: some View {
+        if box.isShown {
+            ConfirmationDialog(
+                identifier: .cancelDialog,
+                title: "Cancel Payment?",
+                message: "Are you sure you want to cancel this payment?",
+                confirm: .init(title: "Yes, Cancel", identifier: .cancelConfirm) {},
+                dismiss: .init(title: "Continue Payment", identifier: .cancelDismiss) {},
+                announceAppearance: {},
+                announceDismissal: announceDismissal
+            )
+        }
     }
 }
 #endif

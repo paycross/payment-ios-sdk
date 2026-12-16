@@ -14,6 +14,9 @@ package struct BrowserInfo: Codable, Sendable, Hashable {
     package let acceptHeader: String
     package let javaEnabled: Bool
     package let javascriptEnabled: Bool
+    package let deviceType: String?
+    package let deviceOS: String?
+    package let deviceModel: String?
 
     package static let defaultAcceptHeader =
         "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -28,6 +31,9 @@ package struct BrowserInfo: Codable, Sendable, Hashable {
         case acceptHeader = "accept_header"
         case javaEnabled = "java_enabled"
         case javascriptEnabled = "javascript_enabled"
+        case deviceType = "device_type"
+        case deviceOS = "device_os"
+        case deviceModel = "device_model"
         case language
     }
 
@@ -41,7 +47,10 @@ package struct BrowserInfo: Codable, Sendable, Hashable {
         language: String,
         acceptHeader: String = BrowserInfo.defaultAcceptHeader,
         javaEnabled: Bool = false,
-        javascriptEnabled: Bool = true
+        javascriptEnabled: Bool = true,
+        deviceType: String? = nil,
+        deviceOS: String? = nil,
+        deviceModel: String? = nil
     ) {
         self.userAgent = userAgent
         self.ipAddress = ipAddress
@@ -53,6 +62,9 @@ package struct BrowserInfo: Codable, Sendable, Hashable {
         self.acceptHeader = acceptHeader
         self.javaEnabled = javaEnabled
         self.javascriptEnabled = javascriptEnabled
+        self.deviceType = deviceType
+        self.deviceOS = deviceOS
+        self.deviceModel = deviceModel
     }
 
     package static func timezoneOffsetMinutes(

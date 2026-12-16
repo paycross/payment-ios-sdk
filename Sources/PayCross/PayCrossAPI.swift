@@ -12,7 +12,9 @@ import PayCrossCore
 public enum PayCrossAPI {
 
     /// The SDK version, stamped into the User-Agent.
-    public static let version = "0.8.1"
+    public static let version = "0.9.0"
+
+    static let platform = "iOS"
 
     private static let state = ConfigurationBox()
 
@@ -31,6 +33,14 @@ public enum PayCrossAPI {
             appearance: appearance,
             locale: locale
         ))
+    }
+
+    /// Names the wrapper SDK that hosts this SDK, so PayCross can tell its traffic apart. Only wrapper SDKs call it.
+    ///
+    /// Call it once at start-up, before or after `configure`. The last valid call wins. An invalid name or version is ignored: nothing is thrown and the previous registration stays.
+    @_spi(PayCrossWrapper)
+    public static func registerWrapper(name: String, version: String) {
+        ClientIdentity.register(name: name, version: version)
     }
 
     static var configuration: Configuration? {

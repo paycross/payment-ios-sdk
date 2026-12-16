@@ -114,6 +114,29 @@ jobs:
           done
           exit $status
 
+      - name: The wrapper registration stays SPI
+        run: |
+          set -euo pipefail
+          file=Sources/PayCross/PayCrossAPI.swift
+          test -f "$file" || {
+            echo "::error::$file is gone; this check would pass while checking nothing"
+            exit 1
+          }
+          if [ "$(grep -cE 'func registerWrapper\(' "$file" || true)" -ne 1 ]; then
+            echo "::error::expected exactly one registerWrapper in $file"
+            exit 1
+          fi
+          line=$(grep -nE 'func registerWrapper\(' "$file" | cut -d: -f1)
+          if ! sed -n "${line}p" "$file" | grep -qE '^[[:space:]]*public static func registerWrapper\('; then
+            echo "::error::registerWrapper must be declared public static"
+            exit 1
+          fi
+          if [ "$(sed -n "$((line - 1))p" "$file" | tr -d '[:space:]')" != '@_spi(PayCrossWrapper)' ]; then
+            echo "::error::registerWrapper is public API: it must carry @_spi(PayCrossWrapper) on the line before it"
+            exit 1
+          fi
+          echo "ok"
+
       - name: No card data may reach disk
         run: |
           set -euo pipefail
@@ -281,7 +304,7 @@ jobs:
             status=1
           fi
           # The cardholder TextField is named at its call site, not in NumericField.
-          if [ "$(grep -cF '.accessibilityLabel(cardholderTitle)' "$card")" -ne 1 ]; then
+          if [ "$(grep -cF '.accessibilityLabel(cardholderName)' "$card")" -ne 1 ]; then
             echo "::error::the cardholder field has lost its accessible name; it would announce only its placeholder"
             status=1
           fi
@@ -300,6 +323,79 @@ jobs:
               status=1
             fi
           done
+          exit $status
+
+      - name: Headings, hints and defaults on the sheet
+        run: |
+          set -euo pipefail
+          # Unit tests cannot see the accessibility tree, so these modifiers are checked in the source.
+          status=0
+          card=Sources/PayCross/UI/CardFormView.swift
+          sheet=Sources/PayCross/UI/FieldGroupsView.swift
+          picker=Sources/PayCross/UI/SavedCardPicker.swift
+          for f in "$card" "$sheet" "$picker"; do
+            test -f "$f" || {
+              echo "::error::$f is gone; this check would pass while checking nothing"
+              exit 1
+            }
+          done
+
+          # Comments and blank lines are stripped first, so the trait is searched within eight lines.
+          for pair in "$card:Text(total)" "$sheet:Text(label)"; do
+            f=${pair%%:*}
+            needle=${pair#*:}
+            heading=$(sed -E 's://.*::' "$f" | grep -vE '^[[:space:]]*$' \
+              | grep -A8 -F "$needle" | grep -cF '.accessibilityAddTraits(.isHeader)' || true)
+            if [ "$heading" -lt 1 ]; then
+              echo "::error::$f: $needle is no longer a heading"
+              status=1
+            fi
+          done
+
+          hidden=$(sed -E 's://.*::' "$picker" | grep -vE '^[[:space:]]*$' \
+            | grep -A7 -F 'Image(systemName: isSelected' | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$hidden" -ne 1 ]; then
+            echo "::error::the radio glyph in $picker is read by VoiceOver; hide it"
+            status=1
+          fi
+          if [ "$(grep -cF '.accessibilityAddTraits(isSelected ? [.isSelected] : [])' "$picker" || true)" -ne 1 ]; then
+            echo "::error::the saved row has lost its selected trait"
+            status=1
+          fi
+          if [ "$(grep -cF '.accessibilityHint(error ?? "")' "$sheet" || true)" -ne 1 ]; then
+            echo "::error::the merchant field's error is no longer a hint on its box"
+            status=1
+          fi
+          fieldError=$(grep -A4 -F 'Text(error)' "$sheet" | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$fieldError" -ne 1 ]; then
+            echo "::error::the field error is read twice; hide its visible text so the box reads it once"
+            status=1
+          fi
+          banner=$(sed -n '/^struct ErrorBanner/,/^}/p' "$card")
+          icon=$(printf '%s\n' "$banner" | grep -A1 -F 'exclamationmark.triangle.fill' | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$icon" -ne 1 ]; then
+            echo "::error::the error banner's icon is read by VoiceOver; hide it"
+            status=1
+          fi
+          hiddenInBanner=$(printf '%s\n' "$banner" | grep -cF '.accessibilityHidden(true)' || true)
+          if [ "$hiddenInBanner" -ne 1 ]; then
+            echo "::error::the error banner hides more than its icon; its message must stay read"
+            status=1
+          fi
+
+          if grep -rn 'accessibilitySortPriority' Sources/PayCross; then
+            echo "::error::accessibilitySortPriority reorders VoiceOver away from the layout order"
+            status=1
+          fi
+          if grep -rnE 'textSecondary, default:|systemRed|Color\(\.separator\)' --include='*.swift' Sources/PayCross --exclude=AppearanceEnvironment.swift; then
+            echo "::error::a call site has gone back to a default colour that fails contrast"
+            status=1
+          fi
+          uses=$(grep -rhoF 'style.secondaryForeground' Sources/PayCross | wc -l | tr -d ' ' || true)
+          if [ "$uses" -lt 8 ]; then
+            echo "::error::style.secondaryForeground is used $uses times; the default text colour has been bypassed"
+            status=1
+          fi
           exit $status
 
       - name: The shopper's typing is never cut short
@@ -344,3 +440,9 @@ jobs:
             exit 1
           fi
           echo "ok"
+
+      - name: Every CHANGELOG heading has a link and the newest one is the shipped version
+        run: bash scripts/check-release-records.sh
+
+      - name: The release records check fails on a planted fault
+        run: bash scripts/check-release-records.test.sh

@@ -177,6 +177,8 @@ takes `MM/YY` digits in every language. It is a hint, not a format.
 | `paycross_cancel_payment_continue` | Dismisses it and keeps paying |
 | `paycross_cancel_payment_message` | Body of the cancel confirmation |
 | `paycross_session_expired` | Shown when the session can take no more payments |
+| `paycross_processing` | VoiceOver announcement when a payment starts processing |
+| `paycross_threeds_title` | VoiceOver name of the 3-D Secure screen over the sheet |
 
 ### Errors
 
@@ -205,7 +207,7 @@ sheet resolved.
 
 | Key | What it paints | `%@` |
 |---|---|---|
-| `paycross_field_required_accessibility` | VoiceOver name of a required server-driven field | the field's label |
+| `paycross_field_required_accessibility` | VoiceOver name of a required field: the four card fields and the server-driven fields marked required | the field's label |
 
 Every field on the form is named to an assistive technology by the words of the
 heading drawn above it, which for a server-driven field is the merchant's own

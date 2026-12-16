@@ -19,6 +19,7 @@ struct ConfirmationDialog: View {
     let confirm: Choice
     let dismiss: Choice
     var announceAppearance: () -> Void = { SheetAnnouncement.screenChanged() }
+    var announceDismissal: () -> Void = { SheetAnnouncement.screenChanged() }
 
     var body: some View {
         ZStack {
@@ -36,7 +37,7 @@ struct ConfirmationDialog: View {
                         .accessibilityFocused($titleFocused)
                     Text(message)
                         .font(style.font(.footnote))
-                        .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                        .foregroundStyle(style.secondaryForeground)
                         .multilineTextAlignment(.center)
                 }
                 .padding(20)
@@ -65,6 +66,7 @@ struct ConfirmationDialog: View {
             announceAppearance()
             titleFocused = true
         }
+        .onDisappear { announceDismissal() }
     }
 
     private func button(_ choice: Choice, isDestructive: Bool) -> some View {
@@ -73,7 +75,7 @@ struct ConfirmationDialog: View {
                 .font(style.font(.body, weight: isDestructive ? .regular : .semibold))
                 .foregroundStyle(
                     isDestructive
-                        ? AnyShapeStyle(style.color(\.error) ?? Color(.systemRed))
+                        ? AnyShapeStyle(style.errorForeground)
                         : style.foreground(\.brand, default: Color.accentColor)
                 )
                 .multilineTextAlignment(.center)

@@ -32,6 +32,7 @@ final class ThreeDSPresentationTests: XCTestCase {
 
     override func tearDown() {
         windows.removeAll()
+        SheetLanguage.reset()
         super.tearDown()
     }
 
@@ -156,6 +157,67 @@ final class ThreeDSPresentationTests: XCTestCase {
         _ = await task.value
     }
 
+    // MARK: - Name and visibility
+
+    func testTheChallengeIsNamedInTheShoppersLanguage() async throws {
+        for (language, name) in [("en", "Card verification"), ("fr", "Vérification de la carte")] {
+            SheetLanguage.install(LocaleResolution.resolve(override: language))
+            let host = makeHost()
+            let presenter = WebKitThreeDSPresenter(host: host) {}
+            let task = try await present(step(isChallenge: true), on: host, with: presenter)
+
+            let container = try XCTUnwrap(host.view.subviews.first)
+            XCTAssertEqual(container.accessibilityLabel, name, "the challenge has no name in \(language)")
+            XCTAssertEqual(
+                container.accessibilityContainerType, .semanticGroup,
+                "a label on the challenge is spoken only when it is a semantic group (\(language))"
+            )
+
+            await presenter.dismiss()
+            _ = await task.value
+        }
+    }
+
+    func testOnlyTheChallengeIsExposedToVoiceOver() async throws {
+        for isChallenge in [true, false] {
+            let host = makeHost()
+            let presenter = WebKitThreeDSPresenter(host: host) {}
+            let task = try await present(step(isChallenge: isChallenge), on: host, with: presenter)
+
+            let container = try XCTUnwrap(host.view.subviews.first)
+            XCTAssertEqual(
+                container.accessibilityElementsHidden, !isChallenge,
+                "the hidden fingerprint page must not be focusable, the challenge must be"
+            )
+
+            await presenter.dismiss()
+            _ = await task.value
+        }
+    }
+
+    func testAChallengeAnnouncesItsOpeningAndClosingAndAFingerprintStepAnnouncesNothing() async throws {
+        for isChallenge in [true, false] {
+            let host = makeHost()
+            let log = ScreenChangeLog()
+            let presenter = WebKitThreeDSPresenter(host: host) {}
+            presenter.announceScreenChange = { log.viewCounts.append(host.view.subviews.count) }
+            let task = try await present(step(isChallenge: isChallenge), on: host, with: presenter)
+
+            XCTAssertEqual(
+                log.viewCounts, isChallenge ? [1] : [],
+                "the opening must be announced while the challenge is in the sheet"
+            )
+
+            await presenter.dismiss()
+            _ = await task.value
+
+            XCTAssertEqual(
+                log.viewCounts, isChallenge ? [1, 0] : [],
+                "the closing must be announced after the challenge has left the sheet"
+            )
+        }
+    }
+
     // MARK: - The keypad the card form left behind
 
     func testPresentingAChallengePutsTheFormsKeypadAway() async throws {
@@ -207,5 +269,10 @@ final class ThreeDSPresentationTests: XCTestCase {
 
 private final class CancelCounter {
     var value = 0
+}
+
+@MainActor
+private final class ScreenChangeLog {
+    var viewCounts: [Int] = []
 }
 #endif

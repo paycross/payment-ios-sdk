@@ -56,16 +56,18 @@ struct SavedCardPicker: View {
                                 ? style.foreground(\.brand, default: Color.accentColor)
                                 : style.foreground(\.icon, default: .secondary)
                         )
+                        .accessibilityHidden(true)
                     Text(label)
                         .font(style.font(.body))
                     Spacer()
                     if let detail {
                         Text(detail)
-                            .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                            .foregroundStyle(style.secondaryForeground)
                             .font(style.font(.footnote))
                     }
                 }
                 .padding(12)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

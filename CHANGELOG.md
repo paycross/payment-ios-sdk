@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
+### Added
+
+- User-Agent is `PayCross-iOS/0.9.0`. Every API call sends it; the old `PayCrossSDK-iOS` agent is gone.
+- SPI `PayCrossAPI.registerWrapper(name:version:)` under `@_spi(PayCrossWrapper)`, so a wrapper SDK can name itself in the User-Agent.
+- `browser_info` carries `device_type` (`phone` or `tablet`), `device_os` (for example `iOS 17.4`) and `device_model` (for example `iPhone16,1`). Each is at most 64 characters with no control characters, and is omitted, not sent as null, when unknown. No identifier is sent; the server still reads the IP address from the request.
+- Both `PrivacyInfo.xcprivacy` files declare Other Data Types and Physical Address as collected: linked to the user, not used for tracking, for App Functionality.
+- VoiceOver: the four card fields are spoken as `<label>, required` (French: `obligatoire`). Amount and group titles are headings. The saved-card radio glyph is hidden, and saved-card rows are at least 44 pt.
+- VoiceOver: the Apple Pay button says it is unavailable while a payment runs. The 3-D Secure screen is named `Card verification` (French: `Vérification de la carte`); its opening and closing are announced, and the fingerprint step is hidden.
+- VoiceOver: `Processing payment...` is announced, the banner icon is hidden, and confirmation dialogs announce when they appear and when they go.
+- New string keys `paycross_processing` and `paycross_threeds_title`, in English and French.
+
+### Changed
+
+- Input fields draw a 1 pt border by default; set `borderWidth` to 0 to keep the old look.
+- Default secondary text, error and border colours changed to meet 4.5:1 text contrast and 3:1 border contrast in light and dark mode. Merchant colours are unchanged; `DefaultPaletteContrastTests` holds them.
+- A UI test that finds a card field by accessibility label must change: Cardholder Name, Card Number, MM/YY and CVV now read as `<label>, required`. Identifiers are unchanged.
+
 ### Removed
 
 - CocoaPods support. Install with Swift Package Manager; 0.8.1 is the last release on CocoaPods trunk.
@@ -538,7 +557,8 @@ Initial public release.
   merchant-facing types; internal collaborators moved to package access.
 - The payments client no longer caches status poll responses.
 
-[Unreleased]: https://github.com/paycross/payment-ios-sdk/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/paycross/payment-ios-sdk/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.9.0
 [0.8.1]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.8.1
 [0.8.0]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.8.0
 [0.7.3]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.7.3

@@ -76,6 +76,25 @@ final class ApplePayPresentationTests: XCTestCase {
         XCTAssertEqual(button.alpha, 1, accuracy: 0.001)
     }
 
+    func testTheApplePayButtonIsAButtonAndSaysWhenItIsUnavailable() throws {
+        for loading in [false, true] {
+            let window = hostForm(showsApplePayButton: true, isLoading: loading)
+            let button = try XCTUnwrap(firstSubview(PKPaymentButton.self, in: window))
+
+            XCTAssertTrue(button.accessibilityTraits.contains(.button))
+            XCTAssertEqual(
+                button.accessibilityTraits.contains(.notEnabled),
+                loading,
+                "VoiceOver must say the control is unavailable while a payment runs (loading: \(loading))"
+            )
+            let label = button.accessibilityLabel ?? ""
+            XCTAssertFalse(
+                label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "VoiceOver has no name for the Apple Pay control"
+            )
+        }
+    }
+
     func testTheButtonCarriesItsIdentifierOnTheControlItself() throws {
         let window = hostForm(showsApplePayButton: true)
         let button = try XCTUnwrap(firstSubview(PKPaymentButton.self, in: window))

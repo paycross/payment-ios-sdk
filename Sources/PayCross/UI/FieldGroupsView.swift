@@ -34,6 +34,7 @@ struct FieldGroupsView: View {
                     } else if let label = group.label(in: language), !label.isEmpty {
                         Text(label)
                             .font(style.font(.subheadline, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
                     }
 
                     ForEach(visible, id: \.name) { field in
@@ -128,7 +129,7 @@ struct FieldRow: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(style.font(.footnote, weight: .medium))
-                .foregroundStyle(style.foreground(\.textSecondary, default: .secondary))
+                .foregroundStyle(style.secondaryForeground)
                 // The label's words are the control's name below, so VoiceOver would read the field twice.
                 .accessibilityHidden(true)
 
@@ -137,7 +138,8 @@ struct FieldRow: View {
             if let error {
                 Text(error)
                     .font(style.font(.caption))
-                    .foregroundStyle(style.foreground(\.error, default: Color(.systemRed)))
+                    .foregroundStyle(style.errorForeground)
+                    .accessibilityHidden(true)
                     .accessibilityIdentifier(
                         PayCrossTestIdentifiers.fieldError(group: groupKey, name: field.name)
                     )
@@ -182,6 +184,7 @@ struct FieldRow: View {
         .accessibilityIdentifier(
             PayCrossTestIdentifiers.field(group: groupKey, name: field.name)
         )
+        .accessibilityHint(error ?? "")
     }
 }
 #endif

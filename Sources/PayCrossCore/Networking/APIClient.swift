@@ -32,7 +32,7 @@ package enum PayCrossError: Error, Sendable, Equatable {
 package struct PayCrossAPIClient: Sendable {
     private let baseURL: URL
     private let transport: HTTPTransport
-    private let userAgent: String
+    private let currentUserAgent: @Sendable () -> String
     private let makeIdempotencyKey: @Sendable () -> String
 
     package init(
@@ -41,9 +41,23 @@ package struct PayCrossAPIClient: Sendable {
         userAgent: String,
         makeIdempotencyKey: @escaping @Sendable () -> String = { UUID().uuidString }
     ) {
+        self.init(
+            baseURL: baseURL,
+            transport: transport,
+            userAgentProvider: { userAgent },
+            makeIdempotencyKey: makeIdempotencyKey
+        )
+    }
+
+    package init(
+        baseURL: URL,
+        transport: HTTPTransport,
+        userAgentProvider: @escaping @Sendable () -> String,
+        makeIdempotencyKey: @escaping @Sendable () -> String = { UUID().uuidString }
+    ) {
         self.baseURL = baseURL
         self.transport = transport
-        self.userAgent = userAgent
+        self.currentUserAgent = userAgentProvider
         self.makeIdempotencyKey = makeIdempotencyKey
     }
 
@@ -89,7 +103,7 @@ package struct PayCrossAPIClient: Sendable {
         let url = path.reduce(baseURL) { $0.appendingPathComponent($1) }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(currentUserAgent(), forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         // A cached status response can freeze polling on a stale value, so no payments call is cache-served.
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
