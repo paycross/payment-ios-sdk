@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-16
+
+### Fixed
+
+- The session expiry timer starts when the card form first appears and again after a wallet cancel or decline.
+- An Apple Pay refusal shows the payer a message; developer detail is written to the log only.
+- The card form is hidden in the app-switcher snapshot.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
@@ -557,7 +565,8 @@ Initial public release.
   merchant-facing types; internal collaborators moved to package access.
 - The payments client no longer caches status poll responses.
 
-[Unreleased]: https://github.com/paycross/payment-ios-sdk/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/paycross/payment-ios-sdk/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.9.1
 [0.9.0]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.9.0
 [0.8.1]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.8.1
 [0.8.0]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.8.0

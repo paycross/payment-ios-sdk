@@ -126,6 +126,7 @@ final class PaymentSheetModel: ObservableObject {
     @Published private(set) var cardAttempted = false
     @Published var isConfirmingCancel = false
     @Published var cardPendingRemoval: SavedCard?
+    @Published private(set) var isConcealed = false
 
     let claims: SessionClaims
 
@@ -280,6 +281,7 @@ final class PaymentSheetModel: ObservableObject {
         case .showForm(let data):
             applySessionData(data)
             isPreparing = false
+            startSessionDeadline()
         }
     }
 
@@ -407,6 +409,8 @@ final class PaymentSheetModel: ObservableObject {
         finish(.cancelled(transactionID: lastTransactionID))
     }
 
+    func setConcealed(_ concealed: Bool) { isConcealed = concealed }
+
     func pay() {
         cardAttempted = true
         guard let card = form.cardData(), !isLoading else { return }
@@ -469,12 +473,15 @@ final class PaymentSheetModel: ObservableObject {
             switch outcome {
             case .cancelled:
                 self.isLoading = false
+                self.startSessionDeadline()
 
             case .failed(let message):
-                self.isLoading = false
-                CardFormReducer.reduce(
-                    state: &self.form,
-                    event: .walletDeclined(message: message)
+                print("PayCross: Apple Pay refused: \(message)")
+                self.reArmAfterWalletDecline(
+                    with: L(
+                        "paycross_apple_pay_unavailable",
+                        "Apple Pay could not be used for this payment. Try again or pay by card."
+                    )
                 )
 
             case .authorized(let token):
@@ -754,6 +761,13 @@ struct PaymentSheetView: View {
                 }
             }
             .payCrossContainerIdentifier(.sheet)
+            .overlay { if model.isConcealed { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                model.setConcealed(true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                model.setConcealed(false)
+            }
             .task { await model.load() }
             // SwiftUI's formatting must follow the locale the amount is formatted in.
             .environment(\.locale, model.formattingLocale)

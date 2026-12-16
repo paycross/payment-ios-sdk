@@ -10,7 +10,7 @@ sheet. Your app hands it a payment session token and gets a result back.
 ```swift
 .package(
     url: "https://github.com/paycross/payment-ios-sdk.git",
-    .upToNextMinor(from: "0.9.0")
+    .upToNextMinor(from: "0.9.1")
 )
 ```
 
