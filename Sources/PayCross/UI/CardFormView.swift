@@ -16,6 +16,7 @@ struct CardFormView: View {
     @Binding var fieldValues: [String: [String: String]]
     @Binding var optedInGroups: Set<String>
     let fieldErrors: [FieldGroupError]
+    var showsCardErrors: Bool = false
     let language: String
     let onPay: () -> Void
     var showsApplePayButton: Bool = false
@@ -23,7 +24,7 @@ struct CardFormView: View {
     var onRemoveRequested: (SavedCard) -> Void = { _ in }
     var announceProcessing: (String) -> Void = { SheetAnnouncement.post($0) }
 
-    private var canPay: Bool { state.canSubmit() && !isLoading }
+    private var canPay: Bool { !isLoading }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,29 +117,35 @@ struct CardFormView: View {
         let cardNumberTitle = L("paycross_card_number", "Card Number")
 
         return VStack(alignment: .leading, spacing: 14) {
-            LabeledField(
-                title: cardholderTitle,
-                focus: { cardholderFocused = true }
-            ) {
-                TextField(L("paycross_name_on_card", "NAME ON CARD"), text: binding(\.cardholderName, event: CardFormEvent.nameChanged))
-                    .accessibilityLabel(cardholderName)
-                    .textContentType(.name)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.characters)
-                    .focused($cardholderFocused)
-                    .payCrossIdentifier(.cardholderName)
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledField(
+                    title: cardholderTitle,
+                    focus: { cardholderFocused = true }
+                ) {
+                    TextField(L("paycross_name_on_card", "NAME ON CARD"), text: binding(\.cardholderName, event: CardFormEvent.nameChanged))
+                        .accessibilityLabel(cardholderName)
+                        .textContentType(.name)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.characters)
+                        .focused($cardholderFocused)
+                        .payCrossIdentifier(.cardholderName)
+                }
+                errorText(cardError(cardholderTitle, isEmpty: state.cardholderName.isEmpty, isValid: state.isNameValid()))
             }
 
-            LabeledField(title: cardNumberTitle, trailing: BrandBadge(brand: state.brand)) {
-                // UIKeyboardType has no equivalent of Android's NumberPassword, so iOS gives this field no keyboard-side protection.
-                NumericField(
-                    placeholder: "1234 5678 9012 3456",
-                    text: panBinding,
-                    accessibleName: requiredName(cardNumberTitle),
-                    contentType: .creditCardNumber,
-                    isEnabled: !isLoading,
-                    identifier: PayCrossTestIdentifiers.cardNumber.rawValue
-                )
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledField(title: cardNumberTitle, trailing: BrandBadge(brand: state.brand)) {
+                    // UIKeyboardType has no equivalent of Android's NumberPassword, so iOS gives this field no keyboard-side protection.
+                    NumericField(
+                        placeholder: "1234 5678 9012 3456",
+                        text: panBinding,
+                        accessibleName: requiredName(cardNumberTitle),
+                        contentType: .creditCardNumber,
+                        isEnabled: !isLoading,
+                        identifier: PayCrossTestIdentifiers.cardNumber.rawValue
+                    )
+                }
+                errorText(cardError(cardNumberTitle, isEmpty: state.panDigits.isEmpty, isValid: state.isPANValid()))
             }
 
             // ViewThatFits would always pick the side-by-side layout, because NumericField sets low hugging and compression resistance.
@@ -158,30 +165,52 @@ struct CardFormView: View {
         L("paycross_field_required_accessibility", "%@, required", title)
     }
 
+    private func cardError(_ title: String, isEmpty: Bool, isValid: Bool) -> String? {
+        guard showsCardErrors, !isValid else { return nil }
+        return isEmpty
+            ? L("paycross_field_required", "%@ is required", title)
+            : L("paycross_field_invalid", "%@ is invalid", title)
+    }
+
+    @ViewBuilder
+    private func errorText(_ message: String?) -> some View {
+        if let message {
+            Text(message)
+                .font(style.font(.footnote))
+                .foregroundStyle(style.errorForeground)
+        }
+    }
+
     private var expiryField: some View {
         let title = L("paycross_expiry_label", "MM/YY")
-        return LabeledField(title: title) {
-            NumericField(
-                placeholder: "12/30",
-                text: expiryBinding,
-                accessibleName: requiredName(title),
-                isEnabled: !isLoading,
-                identifier: PayCrossTestIdentifiers.expiry.rawValue
-            )
+        return VStack(alignment: .leading, spacing: 6) {
+            LabeledField(title: title) {
+                NumericField(
+                    placeholder: "12/30",
+                    text: expiryBinding,
+                    accessibleName: requiredName(title),
+                    isEnabled: !isLoading,
+                    identifier: PayCrossTestIdentifiers.expiry.rawValue
+                )
+            }
+            errorText(cardError(title, isEmpty: state.expiryDigits.isEmpty, isValid: state.isExpiryValid()))
         }
     }
 
     private var cvvField: some View {
         let title = L("paycross_cvv", "CVV")
-        return LabeledField(title: title) {
-            NumericField(
-                placeholder: String(repeating: "•", count: state.cvvBrand.cvvLength),
-                text: cvvBinding,
-                accessibleName: requiredName(title),
-                isSecure: true,
-                isEnabled: !isLoading,
-                identifier: PayCrossTestIdentifiers.cvv.rawValue
-            )
+        return VStack(alignment: .leading, spacing: 6) {
+            LabeledField(title: title) {
+                NumericField(
+                    placeholder: String(repeating: "•", count: state.cvvBrand.cvvLength),
+                    text: cvvBinding,
+                    accessibleName: requiredName(title),
+                    isSecure: true,
+                    isEnabled: !isLoading,
+                    identifier: PayCrossTestIdentifiers.cvv.rawValue
+                )
+            }
+            errorText(cardError(title, isEmpty: state.cvvDigits.isEmpty, isValid: state.isCVVValid()))
         }
     }
 

@@ -132,6 +132,14 @@ final class FieldGroupLogicTests: XCTestCase {
         XCTAssertTrue(errors.isEmpty, "a hidden field cannot block checkout")
     }
 
+    func testReadOnlyFieldsAreNeverValidated() {
+        let groups = [FieldGroup(key: "billing", fields: [
+            field("postcode", required: true, readonly: true)
+        ])]
+        let errors = FieldGroupLogic.validate(groups: groups, values: [:])
+        XCTAssertTrue(errors.isEmpty, "a read-only field is filled by the session, not the payer")
+    }
+
     func testPatternIsCheckedOnlyWhenAValueIsPresent() {
         let validation = FieldValidation(pattern: "^[0-9]+$")
         let groups = [FieldGroup(key: "b", fields: [field("num", validation: validation)])]

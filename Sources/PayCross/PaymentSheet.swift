@@ -65,7 +65,7 @@ public final class PaymentSheet {
             host: host,
             surfaceColor: model.appearance.uiColor(\.surface)
         ) { [weak model] in
-            model?.isConfirmingCancel = true
+            model?.cancelFromChallenge()
         }
         presenter.present(host, animated: true)
 
@@ -108,7 +108,13 @@ final class PaymentSheetModel: ObservableObject {
     private var warnedAppearance: ResolvedAppearance?
     @Published private(set) var formattingLocale: Locale = SheetLanguage.locale
     @Published private(set) var languageTag: String = SheetLanguage.tag
-    @Published var fieldValues: [String: [String: String]] = [:]
+    @Published var fieldValues: [String: [String: String]] = [:] {
+        didSet {
+            let groups = Set(fieldValues.keys).union(oldValue.keys)
+            let changed = groups.filter { fieldValues[$0] != oldValue[$0] }
+            fieldErrors.removeAll { changed.contains($0.groupKey) }
+        }
+    }
     @Published var optedInGroups: Set<String> = [] {
         didSet {
             guard optedInGroups != oldValue else { return }
@@ -117,6 +123,7 @@ final class PaymentSheetModel: ObservableObject {
         }
     }
     @Published private(set) var fieldErrors: [FieldGroupError] = []
+    @Published private(set) var cardAttempted = false
     @Published var isConfirmingCancel = false
     @Published var cardPendingRemoval: SavedCard?
 
@@ -312,7 +319,7 @@ final class PaymentSheetModel: ObservableObject {
         fieldValues = FieldGroupLogic.initialValues(data.fieldGroups ?? [])
         // A session re-read must not carry over a group the shopper opted into.
         optedInGroups = []
-        form.savedCards = data.savedCards?.map(\.presentable) ?? []
+        form.savedCards = data.unexpiredSavedCards(now: Date())
 
         // A preselected saved card still needs its CVV before it can be charged.
         if data.preselectsSavedCard, let first = form.savedCards.first {
@@ -390,12 +397,18 @@ final class PaymentSheetModel: ObservableObject {
 
     func cancel() {
         guard !isLoading else { return }
+        cancelFromChallenge()
+    }
+
+    // WHY: a challenge that never returns must not trap the shopper, so this skips the in-flight guard.
+    func cancelFromChallenge() {
         paymentTask?.cancel()
         paymentTask = nil
         finish(.cancelled(transactionID: lastTransactionID))
     }
 
     func pay() {
+        cardAttempted = true
         guard let card = form.cardData(), !isLoading else { return }
 
         // Validated here, not in the form reducer, because visibility depends on sibling values.
@@ -731,6 +744,7 @@ struct PaymentSheetView: View {
                         fieldValues: $model.fieldValues,
                         optedInGroups: $model.optedInGroups,
                         fieldErrors: model.fieldErrors,
+                        showsCardErrors: model.cardAttempted,
                         language: model.languageTag,
                         onPay: model.pay,
                         showsApplePayButton: model.showsApplePayButton,
