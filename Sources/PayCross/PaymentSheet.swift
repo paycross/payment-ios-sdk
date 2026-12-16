@@ -65,7 +65,7 @@ public final class PaymentSheet {
             host: host,
             surfaceColor: model.appearance.uiColor(\.surface)
         ) { [weak model] in
-            model?.isConfirmingCancel = true
+            model?.cancelFromChallenge()
         }
         presenter.present(host, animated: true)
 
@@ -108,7 +108,13 @@ final class PaymentSheetModel: ObservableObject {
     private var warnedAppearance: ResolvedAppearance?
     @Published private(set) var formattingLocale: Locale = SheetLanguage.locale
     @Published private(set) var languageTag: String = SheetLanguage.tag
-    @Published var fieldValues: [String: [String: String]] = [:]
+    @Published var fieldValues: [String: [String: String]] = [:] {
+        didSet {
+            let groups = Set(fieldValues.keys).union(oldValue.keys)
+            let changed = groups.filter { fieldValues[$0] != oldValue[$0] }
+            fieldErrors.removeAll { changed.contains($0.groupKey) }
+        }
+    }
     @Published var optedInGroups: Set<String> = [] {
         didSet {
             guard optedInGroups != oldValue else { return }
@@ -117,8 +123,10 @@ final class PaymentSheetModel: ObservableObject {
         }
     }
     @Published private(set) var fieldErrors: [FieldGroupError] = []
+    @Published private(set) var cardAttempted = false
     @Published var isConfirmingCancel = false
     @Published var cardPendingRemoval: SavedCard?
+    @Published private(set) var isConcealed = false
 
     let claims: SessionClaims
 
@@ -163,6 +171,7 @@ final class PaymentSheetModel: ObservableObject {
     private var sessionDeadlineTask: Task<Void, Never>?
     private(set) var removalTask: Task<Void, Never>?
     private(set) var lastTransactionID: String?
+    private var keyedAttempt: (key: String, card: CardData, fieldValues: [String: [String: String]])?
     var threeDSPresenter: (any ThreeDSPresenting)?
     private let walletAuthorizer: (any WalletAuthorizing)?
 
@@ -229,12 +238,23 @@ final class PaymentSheetModel: ObservableObject {
         // The form must not wait on WebKit; the user agent is read at submit.
         DeviceInfo.startReadingUserAgent()
 
-        let response = try? await makeClient()
+        var response = try? await makeClient()
             .session(id: claims.sessionID, sessionToken: sessionToken)
 
         // Ahead of the switch on purpose: the `.resume` branch builds a runner,
         // and a runner is handed its sentences at construction.
         installLanguage(session: response?.data?.locale)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        while case .awaitTransaction = SessionResolver.resolve(response, claims: claims),
+              clock.now - started < FlowLimits.pollDeadline {
+            do { try await clock.sleep(for: FlowLimits.pollInterval) } catch { return }
+            if let fresh = try? await makeClient()
+                .session(id: claims.sessionID, sessionToken: sessionToken) {
+                response = fresh
+            }
+        }
 
         switch SessionResolver.resolve(response, claims: claims) {
         case .finish(let result):
@@ -254,9 +274,14 @@ final class PaymentSheetModel: ObservableObject {
                 reArm(with: message)
             }
 
+        case .awaitTransaction:
+            isPreparing = false
+            finish(.pending(transactionID: nil, reason: .pollTimeout))
+
         case .showForm(let data):
             applySessionData(data)
             isPreparing = false
+            startSessionDeadline()
         }
     }
 
@@ -296,7 +321,7 @@ final class PaymentSheetModel: ObservableObject {
         fieldValues = FieldGroupLogic.initialValues(data.fieldGroups ?? [])
         // A session re-read must not carry over a group the shopper opted into.
         optedInGroups = []
-        form.savedCards = data.savedCards?.map(\.presentable) ?? []
+        form.savedCards = data.unexpiredSavedCards(now: Date())
 
         // A preselected saved card still needs its CVV before it can be charged.
         if data.preselectsSavedCard, let first = form.savedCards.first {
@@ -373,12 +398,21 @@ final class PaymentSheetModel: ObservableObject {
     }
 
     func cancel() {
+        guard !isLoading else { return }
+        cancelFromChallenge()
+    }
+
+    // WHY: a challenge that never returns must not trap the shopper, so this skips the in-flight guard.
+    func cancelFromChallenge() {
         paymentTask?.cancel()
         paymentTask = nil
         finish(.cancelled(transactionID: lastTransactionID))
     }
 
+    func setConcealed(_ concealed: Bool) { isConcealed = concealed }
+
     func pay() {
+        cardAttempted = true
         guard let card = form.cardData(), !isLoading else { return }
 
         // Validated here, not in the form reducer, because visibility depends on sibling values.
@@ -439,12 +473,15 @@ final class PaymentSheetModel: ObservableObject {
             switch outcome {
             case .cancelled:
                 self.isLoading = false
+                self.startSessionDeadline()
 
             case .failed(let message):
-                self.isLoading = false
-                CardFormReducer.reduce(
-                    state: &self.form,
-                    event: .walletDeclined(message: message)
+                print("PayCross: Apple Pay refused: \(message)")
+                self.reArmAfterWalletDecline(
+                    with: L(
+                        "paycross_apple_pay_unavailable",
+                        "Apple Pay could not be used for this payment. Try again or pay by card."
+                    )
                 )
 
             case .authorized(let token):
@@ -522,6 +559,10 @@ final class PaymentSheetModel: ObservableObject {
 
     private func runFlow(with card: CardData) async -> FlowOutcome {
         let runner = makeRunner()
+        let reusedKey = keyedAttempt.flatMap { attempt in
+            attempt.card == card && attempt.fieldValues == fieldValues ? attempt.key : nil
+        }
+        let idempotencyKey = reusedKey ?? makeClient().newIdempotencyKey()
         let request = SubmitCardRequest(
             session: sessionToken,
             card: card,
@@ -531,7 +572,10 @@ final class PaymentSheetModel: ObservableObject {
                 groups: activeFieldGroups, values: fieldValues
             ).nilIfEmpty
         )
-        return await runner.run(request)
+        let outcome = await runner.run(request, idempotencyKey: idempotencyKey)
+        let responded = await runner.serverResponded
+        keyedAttempt = responded ? nil : (key: idempotencyKey, card: card, fieldValues: fieldValues)
+        return outcome
     }
 
     private func runFlow(with walletToken: WalletToken) async -> FlowOutcome {
@@ -707,6 +751,7 @@ struct PaymentSheetView: View {
                         fieldValues: $model.fieldValues,
                         optedInGroups: $model.optedInGroups,
                         fieldErrors: model.fieldErrors,
+                        showsCardErrors: model.cardAttempted,
                         language: model.languageTag,
                         onPay: model.pay,
                         showsApplePayButton: model.showsApplePayButton,
@@ -716,6 +761,13 @@ struct PaymentSheetView: View {
                 }
             }
             .payCrossContainerIdentifier(.sheet)
+            .overlay { if model.isConcealed { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                model.setConcealed(true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                model.setConcealed(false)
+            }
             .task { await model.load() }
             // SwiftUI's formatting must follow the locale the amount is formatted in.
             .environment(\.locale, model.formattingLocale)
@@ -725,8 +777,8 @@ struct PaymentSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    // Never disabled, so a shopper whose challenge never returns can still cancel.
                     Button(L("paycross_cancel", "Cancel")) { model.isConfirmingCancel = true }
+                        .disabled(model.isLoading)
                         .payCrossIdentifier(PayCrossTestIdentifiers.cancel)
                         .accessibilityFocused($cancelFocused)
                 }

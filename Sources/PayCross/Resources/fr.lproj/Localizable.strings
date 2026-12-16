@@ -63,6 +63,8 @@
 /* Apple Pay sheet could not be presented. %@ is the merchant identifier. */
 "paycross_error_apple_pay_presentation" = "Apple Pay n'a pas pu être affiché pour %@. Vérifiez le droit d'accès Apple Pay de l'application et l'identifiant marchand.";
 
+"paycross_apple_pay_unavailable" = "Apple Pay n'a pas pu être utilisé pour ce paiement. Réessayez ou payez par carte.";
+
 "paycross_error_apple_pay_token" = "Apple Pay a renvoyé un jeton illisible par ce SDK.";
 
 /* %@ is the field's label, or its name when the server sent none. */

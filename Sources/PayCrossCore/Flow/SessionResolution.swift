@@ -3,6 +3,7 @@ import Foundation
 package enum SessionResolution: Sendable, Equatable {
     case showForm(SessionData?)
     case resume(transactionID: String)
+    case awaitTransaction
     case finish(PaymentResult)
 }
 
@@ -21,14 +22,8 @@ package enum SessionResolver {
             return .finish(.failed(transactionID: resumeID, recovery: .restart))
 
         case SessionLifecycle.completed:
-            guard let resumeID else {
-                return .finish(.succeeded(
-                    transactionID: "",
-                    status: "success",
-                    amount: claims.amount,
-                    savedCardToken: nil
-                ))
-            }
+            // WHY: a completed session without a transaction id is not a success yet; the id can still arrive.
+            guard let resumeID else { return .awaitTransaction }
             return .resume(transactionID: resumeID)
 
         default:

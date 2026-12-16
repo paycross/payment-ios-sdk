@@ -60,6 +60,19 @@ private actor VirtualScheduler: FlowScheduler {
     func elapsed() async -> Duration { consumed }
 }
 
+private actor SettlingScheduler: FlowScheduler {
+    private var consumed: Duration = .zero
+    private(set) var sleeps: [Duration] = []
+
+    func sleep(for duration: Duration) async throws {
+        sleeps.append(duration)
+        consumed += duration
+        for _ in 0..<100 { await Task.yield() }
+    }
+
+    func elapsed() async -> Duration { consumed }
+}
+
 private actor CancellingScheduler: FlowScheduler {
     private var consumed: Duration = .zero
     private var sleeps = 0
@@ -236,6 +249,23 @@ final class PaymentFlowRunnerTests: XCTestCase {
         XCTAssertEqual(sleeps.first, .seconds(3), "must honour the server's retry_after")
     }
 
+    func testCallerSuppliedKeyIsSentOnEveryAttempt() async {
+        let transport = ScriptedTransport(
+            submit: [
+                .init(json: #"{"success":false,"retry_after":3}"#),
+                .init(json: #"{"success":true,"transaction_id":"t1"}"#)
+            ],
+            status: [.init(json: #"{"transaction_id":"t1","status":"success","amount":1,"currency":"EUR"}"#)]
+        )
+        let scheduler = VirtualScheduler()
+        let runner = makeRunner(transport: transport, scheduler: scheduler, presenter: RecordingPresenter())
+
+        _ = await runner.run(sampleRequest, idempotencyKey: "key-kept")
+
+        let keys = await transport.idempotencyKeys
+        XCTAssertEqual(keys, ["key-kept", "key-kept"], "every attempt must reuse the key the caller passed")
+    }
+
     func testSubmitGivesUpAfterMaxAttempts() async {
         let replies = Array(
             repeating: ScriptedTransport.Reply(json: #"{"success":false,"retry_after":1}"#),
@@ -347,6 +377,38 @@ final class PaymentFlowRunnerTests: XCTestCase {
         }
     }
 
+    func testFailedChallengeIsPolledAtOnce() async {
+        let challenge = """
+        {"transaction_id":"t1","status":"threeds_challenge",
+         "action":{"url":"https://acs/ch","method":"GET"}}
+        """
+        let transport = ScriptedTransport(
+            submit: [.init(json: #"{"success":true,"transaction_id":"t1"}"#)],
+            status: [
+                .init(json: challenge),
+                .init(json: #"{"transaction_id":"t1","status":"pending"}"#),
+                .init(json: #"{"transaction_id":"t1","status":"success","amount":1,"currency":"EUR"}"#)
+            ]
+        )
+        let scheduler = SettlingScheduler()
+        let runner = makeRunner(
+            transport: transport,
+            scheduler: scheduler,
+            presenter: RecordingPresenter(outcome: .failed)
+        )
+
+        let outcome = await runner.run(sampleRequest)
+
+        guard case .finished(.succeeded) = outcome else {
+            return XCTFail("a failed challenge must not stall polling; got \(outcome)")
+        }
+        let sleeps = await scheduler.sleeps
+        XCTAssertEqual(
+            sleeps, [.milliseconds(1000)],
+            "a failed challenge must not leave the poll waiting out the deadline"
+        )
+    }
+
     // MARK: - Declines
 
     func testRetryableDeclineReArmsTheFormAndStopsPolling() async {
@@ -400,7 +462,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
         _ = await runner.run(sampleRequest)
 
         let statusCount = await transport.statusCount
-        XCTAssertEqual(statusCount, 240, "the poll loop lost its budget to retry_after")
+        XCTAssertEqual(statusCount, 248, "the poll loop lost its budget to retry_after")
     }
 
     func testResumePollsWithoutSubmitting() async {
@@ -436,7 +498,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
 
         XCTAssertEqual(outcome, .finished(.pending(transactionID: "t1", reason: .pollTimeout)))
         let statusCount = await transport.statusCount
-        XCTAssertEqual(statusCount, 240)
+        XCTAssertEqual(statusCount, 248)
     }
 
     func testTransientStatusErrorsKeepPolling() async {
@@ -482,10 +544,13 @@ final class PaymentFlowRunnerTests: XCTestCase {
         XCTAssertEqual(dismissals, 1, "an answered 3DS step must be torn down when it resolves")
     }
 
-    func testCancellingBeforeATransactionExistsCarriesNoID() async {
+    func testCancellingDuringRetryAfterIsIgnored() async {
         let transport = ScriptedTransport(
-            submit: [.init(json: #"{"success":false,"retry_after":30}"#)],
-            status: []
+            submit: [
+                .init(json: #"{"success":false,"retry_after":30}"#),
+                .init(json: #"{"success":true,"transaction_id":"t1"}"#)
+            ],
+            status: [.init(json: #"{"transaction_id":"t1","status":"success","amount":1,"currency":"EUR"}"#)]
         )
         let scheduler = CancellingScheduler(cancelsOnSleep: 1)
         let runner = makeRunner(
@@ -495,15 +560,17 @@ final class PaymentFlowRunnerTests: XCTestCase {
         let request = sampleRequest
         let outcome = await scheduler.runUntilCancelled { await runner.run(request) }
 
-        XCTAssertEqual(outcome, .finished(.cancelled(transactionID: nil)))
+        guard case .finished(.succeeded) = outcome else {
+            return XCTFail("a cancel once the submit was sent must not end the payment; got \(outcome)")
+        }
         let submits = await transport.submitCount
         XCTAssertEqual(
-            submits, 1,
-            "a cancellation that lands after a second attempt pins nothing this test is about"
+            submits, 2,
+            "a cancel once the submit was sent must not stop the retry"
         )
     }
 
-    func testCancellingStopsPollingAndTearsDown3DS() async {
+    func testCancelDoesNotStopPollingBeforeTheDeadline() async {
         let transport = ScriptedTransport(
             submit: [.init(json: #"{"success":true,"transaction_id":"t1"}"#)],
             status: [.init(json: #"{"transaction_id":"t1","status":"pending"}"#)]
@@ -518,14 +585,14 @@ final class PaymentFlowRunnerTests: XCTestCase {
         let outcome = await scheduler.runUntilCancelled { await runner.run(request) }
 
         XCTAssertEqual(
-            outcome, .finished(.cancelled(transactionID: "t1")),
-            "a cancelled payment leaves a transaction behind; the host has to be able to name it"
+            outcome, .finished(.pending(transactionID: "t1", reason: .pollTimeout)),
+            "a payment that may still complete must not be reported as cancelled"
         )
 
         let polls = await transport.statusCount
         XCTAssertEqual(
-            polls, 2,
-            "polling must stop on cancellation, not spin out the remaining deadline"
+            polls, 248,
+            "a cancel request must not stop polling before the deadline"
         )
 
         let dismissals = await presenter.dismissals

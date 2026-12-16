@@ -58,6 +58,14 @@ package struct SessionData: Codable, Sendable, Hashable {
 
     package var preselectsSavedCard: Bool { savedCardsConfig?.preselect ?? false }
 
+    package func unexpiredSavedCards(now: Date) -> [SavedCard] {
+        (savedCards ?? [])
+            .filter {
+                CardValidator.isValidExpiry(month: $0.expireMonth, year: $0.expireYear, now: now)
+            }
+            .map(\.presentable)
+    }
+
     package init(
         locale: String? = nil,
         returnURL: String? = nil,

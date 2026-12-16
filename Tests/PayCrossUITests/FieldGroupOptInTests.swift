@@ -231,6 +231,29 @@ final class FieldGroupOptInTests: XCTestCase {
         XCTAssertEqual(model.fieldErrors.map(\.groupKey), ["billing_address"])
     }
 
+    func testEditingAGroupsValueClearsItsErrorAndKeepsTheOthers() async throws {
+        let (model, _) = try await sheet()
+        model.fieldValues["billing_address"] = [:]
+
+        payWithACard(model)
+        XCTAssertEqual(model.fieldErrors.map(\.groupKey), ["billing_address"])
+
+        model.fieldValues["shipping_address"] = ["line1": "1 Road"]
+        XCTAssertEqual(model.fieldErrors.map(\.groupKey), ["billing_address"])
+
+        model.fieldValues["billing_address"] = ["line1": "1 Road"]
+        XCTAssertTrue(model.fieldErrors.isEmpty)
+    }
+
+    func testPayingWithAnEmptyCardMarksTheCardAsAttempted() async throws {
+        let (model, _) = try await sheet()
+        XCTAssertFalse(model.cardAttempted)
+
+        model.pay()
+
+        XCTAssertTrue(model.cardAttempted)
+    }
+
     // MARK: - Plumbing
 
     private func render(_ group: FieldGroup, _ language: String) -> UIImage {

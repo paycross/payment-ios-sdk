@@ -8,7 +8,8 @@ final class WalletDeclineTests: XCTestCase {
 
     private func makeModel(
         authorizer: any WalletAuthorizing,
-        transport: any HTTPTransport = StubTransport(status: 500)
+        transport: any HTTPTransport = StubTransport(status: 500),
+        expiresAt: Int64? = nil
     ) -> PaymentSheetModel {
         PaymentSheetModel(
             sessionToken: "header.payload.signature",
@@ -16,7 +17,7 @@ final class WalletDeclineTests: XCTestCase {
                 sessionID: "sess_1", merchantID: "m1", customerID: "c1",
                 brandingID: nil,
                 amount: Amount(minorUnits: 2599, currencyCode: "EUR"),
-                expiresAt: nil
+                expiresAt: expiresAt
             ),
             configuration: Configuration(
                 environment: .sandbox,
@@ -60,7 +61,10 @@ final class WalletDeclineTests: XCTestCase {
         let shown = await waitUntil { model.form.inlineError != nil }
 
         XCTAssertTrue(shown, "the decline never reached the form")
-        XCTAssertEqual(model.form.inlineError, "Apple Pay failed")
+        XCTAssertEqual(
+            model.form.inlineError,
+            L("paycross_apple_pay_unavailable", "Apple Pay could not be used for this payment. Try again or pay by card.")
+        )
         XCTAssertEqual(
             model.form.cvvDigits, "123",
             "the wallet never saw this card, so there is nothing to discard"
@@ -119,6 +123,51 @@ final class WalletDeclineTests: XCTestCase {
         _ = await waitUntil { !model.isLoading }
 
         XCTAssertNil(model.form.inlineError)
+        XCTAssertEqual(model.form.cvvDigits, "123")
+    }
+
+    func testAWalletCancelRestartsTheSessionTimer() async {
+        let model = makeModel(
+            authorizer: StubAuthorizer(outcome: .cancelled),
+            expiresAt: Int64(Date().timeIntervalSince1970) + 1
+        )
+        typeACard(into: model)
+        let ended = expectation(description: "the session timer ends the sheet")
+
+        Task {
+            if case .failed = await model.awaitResult() { ended.fulfill() }
+        }
+        model.payWithApplePay()
+
+        await fulfillment(of: [ended], timeout: 5)
+    }
+
+    func testTheFirstFormStartsTheSessionTimer() async {
+        let model = makeModel(
+            authorizer: StubAuthorizer(outcome: .cancelled),
+            transport: StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#),
+            expiresAt: Int64(Date().timeIntervalSince1970) + 1
+        )
+        let ended = expectation(description: "the session timer ends the sheet")
+
+        Task {
+            if case .failed = await model.awaitResult() { ended.fulfill() }
+        }
+        await model.load()
+
+        await fulfillment(of: [ended], timeout: 5)
+    }
+
+    func testConcealingTheSheetKeepsTheTypedValues() {
+        let model = makeModel(authorizer: StubAuthorizer(outcome: .cancelled))
+        typeACard(into: model)
+
+        model.setConcealed(true)
+        XCTAssertTrue(model.isConcealed)
+        XCTAssertEqual(model.form.cvvDigits, "123")
+
+        model.setConcealed(false)
+        XCTAssertFalse(model.isConcealed)
         XCTAssertEqual(model.form.cvvDigits, "123")
     }
 }

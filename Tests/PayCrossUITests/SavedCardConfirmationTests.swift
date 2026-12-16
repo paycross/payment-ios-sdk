@@ -77,17 +77,15 @@ final class SavedCardConfirmationTests: XCTestCase {
 
     func testTheTrashIsDrawnOnlyWhenTheSessionAllowsItAndNothingIsPaying() throws {
         let baseline = try render(allowsRemoval: false, isPaying: false)
+        let paying = try render(allowsRemoval: false, isPaying: true)
 
         XCTAssertNotEqual(
             try render(allowsRemoval: true, isPaying: false), baseline,
             "a session that allows removal has to draw the control"
         )
         XCTAssertEqual(
-            try render(allowsRemoval: true, isPaying: true), baseline,
+            try render(allowsRemoval: true, isPaying: true), paying,
             "the trash goes away while a payment is being authorized"
-        )
-        XCTAssertEqual(
-            try render(allowsRemoval: false, isPaying: true), baseline
         )
     }
 

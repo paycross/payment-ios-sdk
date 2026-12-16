@@ -68,8 +68,8 @@ final class LocalizedTests: XCTestCase {
     }
 
     func testBothFilesCarryEveryKeyTheSheetUses() throws {
-        XCTAssertEqual(try keys(in: "en").count, 36)
-        XCTAssertEqual(try keys(in: "fr").count, 36)
+        XCTAssertEqual(try keys(in: "en").count, 37)
+        XCTAssertEqual(try keys(in: "fr").count, 37)
     }
 
     func testEveryKeyIsPrefixed() throws {

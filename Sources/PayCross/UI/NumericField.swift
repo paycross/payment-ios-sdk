@@ -11,6 +11,7 @@ struct NumericField: UIViewRepresentable {
     let accessibleName: String
     var isSecure = false
     var contentType: UITextContentType?
+    var isEnabled = true
     let identifier: String
 
     func makeUIView(context: Context) -> UITextField {
@@ -43,6 +44,7 @@ struct NumericField: UIViewRepresentable {
         // The heading is localized per sheet install, so the label is set on every render.
         field.accessibilityLabel = accessibleName
         applyStyle(to: field)
+        field.isEnabled = isEnabled
         if field.text != text {
             field.text = text
         }

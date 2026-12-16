@@ -112,6 +112,22 @@ final class SessionDataTests: XCTestCase {
         XCTAssertEqual(card.brand.cvvLength, 3)
     }
 
+    func testExpiredSavedCardsAreDroppedFromTheList() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 16)))
+        let expired = WireSavedCard(
+            uuid: "card_old", maskedPAN: "4111********1111", cardBrand: "visa",
+            expireMonth: "11", expireYear: "2026", cardholderName: "X"
+        )
+        let current = WireSavedCard(
+            uuid: "card_new", maskedPAN: "5555********4444", cardBrand: "mastercard",
+            expireMonth: "12", expireYear: "2026", cardholderName: "X"
+        )
+        let data = SessionData(savedCards: [expired, current])
+
+        XCTAssertEqual(data.unexpiredSavedCards(now: now).map(\.id), ["card_new"])
+    }
+
     func testFieldGroupsDecodeIncludingConditionsAndValidation() throws {
         let session = try JSONDecoder().decode(SessionResponse.self, from: Data(payload.utf8))
         let group = try XCTUnwrap(session.data?.fieldGroups?.first)

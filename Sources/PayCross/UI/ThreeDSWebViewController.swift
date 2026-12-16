@@ -175,8 +175,7 @@ final class WebKitThreeDSPresenter: ThreeDSPresenting {
 
     private weak var host: UIViewController?
     private let surfaceColor: UIColor?
-    // A challenge covers the sheet's toolbar, so its cancel must reach the sheet's two-step
-    // confirmation.
+    // WHY: a challenge covers the sheet's toolbar, so its cancel must reach the sheet directly.
     private let onCancelRequested: () -> Void
     var announceScreenChange: @MainActor () -> Void = { SheetAnnouncement.screenChanged() }
     // Held with the continuation, so teardown always resumes it.

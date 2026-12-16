@@ -93,7 +93,7 @@ package enum FieldGroupLogic {
             let groupValues = values[group.key] ?? [:]
             for field in group.fields ?? [] {
                 let state = fieldState(for: field, groupValues: groupValues)
-                guard state.isVisible else { continue }
+                guard state.isVisible, !state.isReadOnly else { continue }
 
                 let value = groupValues[field.name] ?? ""
                 let isBlank = value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
