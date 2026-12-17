@@ -77,6 +77,13 @@ final class PaymentSheetReentryTests: XCTestCase {
         XCTAssertEqual(second, .failed(transactionID: nil, recovery: .contactSupport))
         XCTAssertTrue(root.presentedViewController === host)
 
+        // WHY: dismissing while the presentation still animates can leave the dismiss completion uncalled, so the test waits for the presentation to end first.
+        let deadline = ContinuousClock().now + .seconds(5)
+        while ContinuousClock().now < deadline, host.isBeingPresented {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(host.isBeingPresented)
+
         host.rootView.model.cancel()
         let outcome = await first.value
         XCTAssertEqual(outcome, .cancelled(transactionID: nil))
