@@ -124,6 +124,21 @@ final class CancelledTransactionIDTests: XCTestCase {
         }
     }
 
+    private actor SteppedScheduler: FlowScheduler {
+        private var sleepers: [CheckedContinuation<Void, Never>] = []
+
+        func sleep(for duration: Duration) async {
+            await withCheckedContinuation { sleepers.append($0) }
+        }
+
+        func elapsed() async -> Duration { .zero }
+
+        func step() {
+            for sleeper in sleepers { sleeper.resume() }
+            sleepers.removeAll()
+        }
+    }
+
     func testCancellingAChallengeThatWasApprovedReportsTheSuccess() async {
         let success = Data(#"{"transaction_id":"txn_live","status":"success","amount":2599,"currency":"EUR"}"#.utf8)
         let transport = StubTransport(replies: [
@@ -133,6 +148,8 @@ final class CancelledTransactionIDTests: XCTestCase {
         ])
         let model = makeModel(transport: transport)
         model.threeDSPresenter = HangingPresenter()
+        let scheduler = SteppedScheduler()
+        model.scheduler = scheduler
         typeACard(into: model)
 
         model.pay()
@@ -146,6 +163,7 @@ final class CancelledTransactionIDTests: XCTestCase {
                 amount: Amount(minorUnits: 2599, currencyCode: "EUR"), savedCardToken: nil
             )
         )
+        await scheduler.step()
     }
 }
 #endif

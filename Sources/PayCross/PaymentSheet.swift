@@ -182,6 +182,7 @@ final class PaymentSheetModel: ObservableObject {
     private var unansweredWalletKey: String?
     private var isLeavingChallenge = false
     var threeDSPresenter: (any ThreeDSPresenting)?
+    var scheduler: any FlowScheduler = ContinuousScheduler()
     private let walletAuthorizer: (any WalletAuthorizing)?
 
     private let transport: any HTTPTransport
@@ -570,6 +571,7 @@ final class PaymentSheetModel: ObservableObject {
             client: makeClient(),
             // A missing presenter reports .failed, so an unanswered challenge is not shown as answered.
             presenter: threeDSPresenter ?? ThreeDSPresenterStub(),
+            scheduler: scheduler,
             claims: claims,
             messages: flowMessages,
             onTransactionID: { [weak self] id in
