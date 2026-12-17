@@ -1,36 +1,59 @@
 #if os(iOS)
 import XCTest
-import SwiftUI
 import UIKit
 @testable import PayCross
 @testable import PayCrossCore
 
 @MainActor
+private final class RecordingPresenter: UIViewController {
+
+    private(set) var presentCount = 0
+    private(set) var dismissCount = 0
+    private var presented: UIViewController?
+    private var pendingCompletion: (() -> Void)?
+
+    override var presentedViewController: UIViewController? {
+        presented
+    }
+
+    override func present(
+        _ viewControllerToPresent: UIViewController,
+        animated flag: Bool,
+        completion: (() -> Void)? = nil
+    ) {
+        presentCount += 1
+        presented = viewControllerToPresent
+        pendingCompletion = completion
+    }
+
+    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        dismissCount += 1
+        presented = nil
+        completion?()
+    }
+
+    func finishPresentation() {
+        let completion = pendingCompletion
+        pendingCompletion = nil
+        completion?()
+    }
+}
+
+private struct NoSheetPresented: Error {}
+
+@MainActor
 final class PaymentSheetReentryTests: XCTestCase {
 
-    private let host = ViewHost()
-
-    private var root: UIViewController?
+    private var results: [PaymentResult] = []
 
     override func setUp() async throws {
         try await super.setUp()
-        UIView.setAnimationsEnabled(false)
         PayCrossAPI.configure(environment: .custom(baseURL: URL(string: "https://127.0.0.1:9")!))
     }
 
     override func tearDown() {
-        root?.dismiss(animated: false, completion: nil)
-        root = nil
-        host.release()
-        UIView.setAnimationsEnabled(true)
         SheetLanguage.reset()
         super.tearDown()
-    }
-
-    private func makeRoot() throws -> UIViewController {
-        let root = try XCTUnwrap(host(Color.clear).rootViewController)
-        self.root = root
-        return root
     }
 
     private func makeToken(_ payload: [String: Any]) throws -> String {
@@ -53,79 +76,88 @@ final class PaymentSheetReentryTests: XCTestCase {
         ])
     }
 
-    private func awaitPresentedHost(on root: UIViewController) async throws -> PaymentHostController {
+    private func awaitPresentedHost(on presenter: RecordingPresenter) async throws -> PaymentHostController {
         let deadline = ContinuousClock().now + .seconds(5)
         while ContinuousClock().now < deadline {
-            if let host = root.presentedViewController as? PaymentHostController {
+            if let host = presenter.presentedViewController as? PaymentHostController {
                 return host
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-        return try XCTUnwrap(
-            root.presentedViewController as? PaymentHostController,
-            "no PaymentHostController was presented within 5 seconds"
-        )
+        throw NoSheetPresented()
     }
 
-    private func awaitPresentationEnded(_ sheet: PaymentHostController) async throws {
+    private func awaitResults(_ count: Int) async throws {
         let deadline = ContinuousClock().now + .seconds(5)
-        while ContinuousClock().now < deadline, sheet.isBeingPresented {
+        while ContinuousClock().now < deadline, results.count < count {
             try await Task.sleep(for: .milliseconds(20))
         }
-    }
-
-    private func awaitDismissed(_ root: UIViewController) async throws {
-        let deadline = ContinuousClock().now + .seconds(5)
-        while ContinuousClock().now < deadline, root.presentedViewController != nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertNil(root.presentedViewController)
     }
 
     func testASecondSheetForAnOpenSessionIsRefused() async throws {
-        let root = try makeRoot()
+        let presenter = RecordingPresenter()
         let token = try sessionToken("sess_reentry")
-        let first = Task { @MainActor in await PaymentSheet(sessionToken: token).present(from: root) }
-        let host = try await awaitPresentedHost(on: root)
+        Task { @MainActor in
+            let result = await PaymentSheet(sessionToken: token).present(from: presenter)
+            self.results.append(result)
+        }
+        let sheet = try await awaitPresentedHost(on: presenter)
+        presenter.finishPresentation()
 
-        let second = await PaymentSheet(sessionToken: token).present(from: root)
+        let second = await PaymentSheet(sessionToken: token).present(from: presenter)
 
         XCTAssertEqual(second, .failed(transactionID: nil, recovery: .contactSupport))
-        XCTAssertTrue(root.presentedViewController === host)
+        XCTAssertEqual(presenter.presentCount, 1)
+        XCTAssertTrue(presenter.presentedViewController === sheet)
 
-        try await awaitPresentationEnded(host)
-        XCTAssertFalse(host.isBeingPresented)
+        sheet.rootView.model.cancel()
+        try await awaitResults(1)
+        XCTAssertEqual(results, [.cancelled(transactionID: nil)])
+    }
 
-        host.rootView.model.cancel()
-        let outcome = await first.value
-        XCTAssertEqual(outcome, .cancelled(transactionID: nil))
+    func testCancelDuringPresentationDismissesOnceThePresentationFinishes() async throws {
+        let presenter = RecordingPresenter()
+        let token = try sessionToken("sess_cancel_early")
+        Task { @MainActor in
+            let result = await PaymentSheet(sessionToken: token).present(from: presenter)
+            self.results.append(result)
+        }
+        let sheet = try await awaitPresentedHost(on: presenter)
+
+        sheet.rootView.model.cancel()
+        XCTAssertTrue(results.isEmpty)
+        XCTAssertEqual(presenter.dismissCount, 0)
+
+        presenter.finishPresentation()
+        try await awaitResults(1)
+        XCTAssertEqual(results, [.cancelled(transactionID: nil)])
+        XCTAssertEqual(presenter.dismissCount, 1)
+        XCTAssertNil(presenter.presentedViewController)
     }
 
     func testASessionCanBePresentedAgainAfterItsSheetCloses() async throws {
-        let root = try makeRoot()
+        let presenter = RecordingPresenter()
         let token = try sessionToken("sess_reopen")
-        let firstResolved = expectation(description: "first sheet resolved")
-        let firstTask = Task<PaymentResult, Never> { @MainActor in
-            let result = await PaymentSheet(sessionToken: token).present(from: root)
-            firstResolved.fulfill()
-            return result
+        Task { @MainActor in
+            let result = await PaymentSheet(sessionToken: token).present(from: presenter)
+            self.results.append(result)
         }
-        let firstHost = try await awaitPresentedHost(on: root)
-        firstHost.rootView.model.cancel()
-        let outcome = await XCTWaiter.fulfillment(of: [firstResolved], timeout: 5)
-        guard outcome == .completed else {
-            XCTFail("present did not return within 5 seconds of cancelling the sheet")
-            return
-        }
-        let first = await firstTask.value
-        XCTAssertEqual(first, .cancelled(transactionID: nil))
-        try await awaitDismissed(root)
+        let firstSheet = try await awaitPresentedHost(on: presenter)
+        presenter.finishPresentation()
+        firstSheet.rootView.model.cancel()
+        try await awaitResults(1)
+        XCTAssertEqual(results, [.cancelled(transactionID: nil)])
+        XCTAssertNil(presenter.presentedViewController)
 
-        let secondTask = Task { @MainActor in await PaymentSheet(sessionToken: token).present(from: root) }
-        let secondHost = try await awaitPresentedHost(on: root)
-        secondHost.rootView.model.cancel()
-        let second = await secondTask.value
-        XCTAssertEqual(second, .cancelled(transactionID: nil))
+        Task { @MainActor in
+            let result = await PaymentSheet(sessionToken: token).present(from: presenter)
+            self.results.append(result)
+        }
+        let secondSheet = try await awaitPresentedHost(on: presenter)
+        presenter.finishPresentation()
+        secondSheet.rootView.model.cancel()
+        try await awaitResults(2)
+        XCTAssertEqual(results, [.cancelled(transactionID: nil), .cancelled(transactionID: nil)])
     }
 }
 #endif
