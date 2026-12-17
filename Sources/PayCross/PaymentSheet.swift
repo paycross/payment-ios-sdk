@@ -74,7 +74,7 @@ public final class PaymentSheet {
         ) { [weak model] in
             model?.cancelFromChallenge()
         }
-        presenter.present(host, animated: true)
+        presenter.present(host, animated: true) { host.presentationDidEnd() }
 
         let result = await model.awaitResult()
         await host.dismissSelf()
@@ -95,18 +95,28 @@ final class PaymentHostController: UIHostingController<PaymentSheetView> {
         fatalError("init(coder:) is not supported")
     }
 
+    private var presentationEnded = false
+
+    private var dismissWhenPresented: (() -> Void)?
+
+    func presentationDidEnd() {
+        presentationEnded = true
+        dismissWhenPresented?()
+        dismissWhenPresented = nil
+    }
+
     func dismissSelf() async {
         await withCheckedContinuation { continuation in
             guard presentingViewController != nil else {
                 return continuation.resume()
             }
-            // Dismissing while the presentation still animates can leave the dismiss completion uncalled, so the dismissal waits for the transition to end.
-            guard let transition = transitionCoordinator else {
-                return dismiss(animated: true) { continuation.resume() }
+            let dismissNow = { self.dismiss(animated: true) { continuation.resume() } }
+            // WHY: dismissing before the present call's completion can leave the dismiss completion uncalled, so the dismissal waits for presentationDidEnd().
+            guard presentationEnded else {
+                dismissWhenPresented = dismissNow
+                return
             }
-            transition.animate(alongsideTransition: nil) { _ in
-                self.dismiss(animated: true) { continuation.resume() }
-            }
+            dismissNow()
         }
     }
 }

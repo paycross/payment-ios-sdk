@@ -1,5 +1,6 @@
 #if os(iOS)
 import XCTest
+import SwiftUI
 import UIKit
 @testable import PayCross
 @testable import PayCrossCore
@@ -7,7 +8,9 @@ import UIKit
 @MainActor
 final class PaymentSheetReentryTests: XCTestCase {
 
-    private var windows: [UIWindow] = []
+    private let host = ViewHost()
+
+    private var root: UIViewController?
 
     override func setUp() async throws {
         try await super.setUp()
@@ -16,29 +19,17 @@ final class PaymentSheetReentryTests: XCTestCase {
     }
 
     override func tearDown() {
-        for window in windows {
-            window.rootViewController?.dismiss(animated: false, completion: nil)
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-        windows.removeAll()
+        root?.dismiss(animated: false, completion: nil)
+        root = nil
+        host.release()
         UIView.setAnimationsEnabled(true)
         SheetLanguage.reset()
         super.tearDown()
     }
 
-    private func makeRoot() -> UIViewController {
-        let root = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        if let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene }).first {
-            window.windowScene = scene
-        }
-        window.rootViewController = root
-        window.isHidden = false
-        window.makeKeyAndVisible()
-        windows.append(window)
-        root.view.layoutIfNeeded()
+    private func makeRoot() throws -> UIViewController {
+        let root = try XCTUnwrap(host(Color.clear).rootViewController)
+        self.root = root
         return root
     }
 
@@ -76,6 +67,13 @@ final class PaymentSheetReentryTests: XCTestCase {
         )
     }
 
+    private func awaitPresentationEnded(_ sheet: PaymentHostController) async throws {
+        let deadline = ContinuousClock().now + .seconds(5)
+        while ContinuousClock().now < deadline, sheet.isBeingPresented {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func awaitDismissed(_ root: UIViewController) async throws {
         let deadline = ContinuousClock().now + .seconds(5)
         while ContinuousClock().now < deadline, root.presentedViewController != nil {
@@ -85,7 +83,7 @@ final class PaymentSheetReentryTests: XCTestCase {
     }
 
     func testASecondSheetForAnOpenSessionIsRefused() async throws {
-        let root = makeRoot()
+        let root = try makeRoot()
         let token = try sessionToken("sess_reentry")
         let first = Task { @MainActor in await PaymentSheet(sessionToken: token).present(from: root) }
         let host = try await awaitPresentedHost(on: root)
@@ -95,6 +93,7 @@ final class PaymentSheetReentryTests: XCTestCase {
         XCTAssertEqual(second, .failed(transactionID: nil, recovery: .contactSupport))
         XCTAssertTrue(root.presentedViewController === host)
 
+        try await awaitPresentationEnded(host)
         XCTAssertFalse(host.isBeingPresented)
 
         host.rootView.model.cancel()
@@ -103,7 +102,7 @@ final class PaymentSheetReentryTests: XCTestCase {
     }
 
     func testASessionCanBePresentedAgainAfterItsSheetCloses() async throws {
-        let root = makeRoot()
+        let root = try makeRoot()
         let token = try sessionToken("sess_reopen")
         let firstResolved = expectation(description: "first sheet resolved")
         let firstTask = Task<PaymentResult, Never> { @MainActor in
