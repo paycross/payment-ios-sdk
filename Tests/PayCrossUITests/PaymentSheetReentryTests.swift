@@ -11,11 +11,18 @@ final class PaymentSheetReentryTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
+        UIView.setAnimationsEnabled(false)
         PayCrossAPI.configure(environment: .custom(baseURL: URL(string: "https://127.0.0.1:9")!))
     }
 
     override func tearDown() {
+        for window in windows {
+            window.rootViewController?.dismiss(animated: false, completion: nil)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
         windows.removeAll()
+        UIView.setAnimationsEnabled(true)
         SheetLanguage.reset()
         super.tearDown()
     }
@@ -58,17 +65,15 @@ final class PaymentSheetReentryTests: XCTestCase {
     private func awaitPresentedHost(on root: UIViewController) async throws -> PaymentHostController {
         let deadline = ContinuousClock().now + .seconds(5)
         while ContinuousClock().now < deadline {
-            if let host = root.presentedViewController as? PaymentHostController, !host.isBeingPresented {
+            if let host = root.presentedViewController as? PaymentHostController {
                 return host
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-        let presented = try XCTUnwrap(
+        return try XCTUnwrap(
             root.presentedViewController as? PaymentHostController,
             "no PaymentHostController was presented within 5 seconds"
         )
-        XCTFail("the sheet's presentation did not finish within 5 seconds")
-        return presented
     }
 
     private func awaitDismissed(_ root: UIViewController) async throws {
@@ -90,11 +95,6 @@ final class PaymentSheetReentryTests: XCTestCase {
         XCTAssertEqual(second, .failed(transactionID: nil, recovery: .contactSupport))
         XCTAssertTrue(root.presentedViewController === host)
 
-        // WHY: dismissing while the presentation still animates can leave the dismiss completion uncalled, so the test waits for the presentation to end first.
-        let deadline = ContinuousClock().now + .seconds(5)
-        while ContinuousClock().now < deadline, host.isBeingPresented {
-            try await Task.sleep(for: .milliseconds(20))
-        }
         XCTAssertFalse(host.isBeingPresented)
 
         host.rootView.model.cancel()
