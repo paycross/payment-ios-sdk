@@ -14,6 +14,7 @@ final class ThreeDSWebViewController: UIViewController {
     private let surfaceColor: UIColor?
     private var hasFinished = false
     private var webView: WKWebView!
+    let cover = UIView()
 
     var isChallenge: Bool { onCancel != nil }
 
@@ -60,7 +61,33 @@ final class ThreeDSWebViewController: UIViewController {
             view.accessibilityElementsHidden = true
         }
 
+        cover.backgroundColor = .systemBackground
+        cover.isHidden = true
+        cover.frame = view.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(cover)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(showCover),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(hideCover),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+
         load()
+    }
+
+    @objc private func showCover() {
+        cover.isHidden = false
+    }
+
+    @objc private func hideCover() {
+        cover.isHidden = true
     }
 
     private func installCancelBar() {

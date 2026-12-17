@@ -136,6 +136,24 @@ final class ThreeDSPresentationTests: XCTestCase {
         )
     }
 
+    func testTheStepIsCoveredWhileTheAppIsInactive() async throws {
+        let host = makeHost()
+        let presenter = WebKitThreeDSPresenter(host: host) {}
+        let task = try await present(step(isChallenge: true), on: host, with: presenter)
+        let controller = try XCTUnwrap(host.children.first as? ThreeDSWebViewController)
+
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertFalse(controller.cover.isHidden, "the challenge page was not covered while the app was inactive")
+        XCTAssertTrue(controller.view.subviews.last === controller.cover)
+        XCTAssertEqual(controller.cover.frame, controller.view.bounds)
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(controller.cover.isHidden)
+
+        await presenter.dismiss()
+        _ = await task.value
+    }
+
     // MARK: - Fingerprint
 
     func testFingerprintStepGetsNoCancelBarAndStaysFullBleed() async throws {

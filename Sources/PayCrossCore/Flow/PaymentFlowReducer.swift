@@ -156,4 +156,22 @@ package enum PaymentFlowReducer {
         } ?? "null"
         return "\(status)|\(action.url)|\(data)"
     }
+
+    package static func resultAfterChallengeCancel(
+        _ status: StatusResponse,
+        claims: SessionClaims?
+    ) -> PaymentResult {
+        var state = PaymentFlowState(claims: claims)
+        let effects = reduce(state: &state, event: .statusReceived(status))
+        for effect in effects {
+            if case .finish(let result) = effect { return result }
+        }
+        if TransactionStatus(rawValue: status.status) == .failed {
+            return .failed(
+                transactionID: status.transactionID,
+                recovery: Recovery(apiValue: status.recovery)
+            )
+        }
+        return .cancelled(transactionID: status.transactionID)
+    }
 }

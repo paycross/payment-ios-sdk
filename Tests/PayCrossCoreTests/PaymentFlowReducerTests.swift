@@ -363,4 +363,44 @@ final class PaymentFlowReducerTests: XCTestCase {
         XCTAssertEqual(FlowLimits.pollInterval, .milliseconds(2000))
         XCTAssertEqual(FlowLimits.pollDeadline, .seconds(480))
     }
+
+    func testResultAfterChallengeCancel() {
+        func check(
+            _ status: String,
+            recovery: String? = nil,
+            action: ThreeDSAction? = nil,
+            expired: Bool = false,
+            expected: PaymentResult,
+            line: UInt = #line
+        ) {
+            let response = StatusResponse(
+                transactionID: "txn_1",
+                status: status,
+                amount: 2500,
+                currency: "USD",
+                action: action,
+                recovery: recovery
+            )
+            let result = PaymentFlowReducer.resultAfterChallengeCancel(
+                response,
+                claims: claims(expiresAt: expired ? 1 : nil)
+            )
+            XCTAssertEqual(result, expected, "\(status) \(recovery ?? "no recovery")", line: line)
+        }
+
+        let usd = Amount(minorUnits: 2500, currencyCode: "USD")
+        check("success", expected: .succeeded(transactionID: "txn_1", status: "success", amount: usd, savedCardToken: nil))
+        check("authorized", expected: .succeeded(transactionID: "txn_1", status: "authorized", amount: usd, savedCardToken: nil))
+        check("failed", recovery: "retry", expected: .failed(transactionID: "txn_1", recovery: .retry))
+        check("failed", expected: .failed(transactionID: "txn_1", recovery: .retry))
+        check("failed", recovery: "do_not_retry", expected: .failed(transactionID: "txn_1", recovery: .doNotRetry))
+        check("failed", recovery: "verify_before_retry", expected: .pending(transactionID: "txn_1", reason: .serverVerify))
+        check("failed", recovery: "retry", expired: true, expected: .failed(transactionID: nil, recovery: .restart))
+        check(
+            "threeds_challenge",
+            action: ThreeDSAction(url: "about:blank", method: "GET"),
+            expected: .cancelled(transactionID: "txn_1")
+        )
+        check("processing", expected: .cancelled(transactionID: "txn_1"))
+    }
 }
