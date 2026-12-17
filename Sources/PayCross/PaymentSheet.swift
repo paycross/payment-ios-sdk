@@ -68,6 +68,7 @@ public final class PaymentSheet {
 
         let host = PaymentHostController(model: model)
         host.isModalInPresentation = true
+        host.presenter = presenter
         model.threeDSPresenter = WebKitThreeDSPresenter(
             host: host,
             surfaceColor: model.appearance.uiColor(\.surface)
@@ -95,6 +96,8 @@ final class PaymentHostController: UIHostingController<PaymentSheetView> {
         fatalError("init(coder:) is not supported")
     }
 
+    weak var presenter: UIViewController?
+
     private var presentationEnded = false
 
     private var dismissWhenPresented: (() -> Void)?
@@ -107,11 +110,11 @@ final class PaymentHostController: UIHostingController<PaymentSheetView> {
 
     func dismissSelf() async {
         await withCheckedContinuation { continuation in
-            guard presentingViewController != nil else {
+            guard let presenter, presenter.presentedViewController === self else {
                 return continuation.resume()
             }
-            let dismissNow = { self.dismiss(animated: true) { continuation.resume() } }
-            // WHY: dismissing before the present call's completion can leave the dismiss completion uncalled, so the dismissal waits for presentationDidEnd().
+            let dismissNow = { presenter.dismiss(animated: true) { continuation.resume() } }
+            // Dismissing before the present call's completion can leave the dismiss completion uncalled, so the dismissal waits for presentationDidEnd().
             guard presentationEnded else {
                 dismissWhenPresented = dismissNow
                 return
