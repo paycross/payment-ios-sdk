@@ -23,8 +23,13 @@ final class PaymentSheetReentryTests: XCTestCase {
     private func makeRoot() -> UIViewController {
         let root = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        if let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first {
+            window.windowScene = scene
+        }
         window.rootViewController = root
         window.isHidden = false
+        window.makeKeyAndVisible()
         windows.append(window)
         root.view.layoutIfNeeded()
         return root
@@ -52,10 +57,18 @@ final class PaymentSheetReentryTests: XCTestCase {
 
     private func awaitPresentedHost(on root: UIViewController) async throws -> PaymentHostController {
         let deadline = ContinuousClock().now + .seconds(5)
-        while ContinuousClock().now < deadline, !(root.presentedViewController is PaymentHostController) {
+        while ContinuousClock().now < deadline {
+            if let host = root.presentedViewController as? PaymentHostController, !host.isBeingPresented {
+                return host
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
-        return try XCTUnwrap(root.presentedViewController as? PaymentHostController)
+        let presented = try XCTUnwrap(
+            root.presentedViewController as? PaymentHostController,
+            "no PaymentHostController was presented within 5 seconds"
+        )
+        XCTFail("the sheet's presentation did not finish within 5 seconds")
+        return presented
     }
 
     private func awaitDismissed(_ root: UIViewController) async throws {
