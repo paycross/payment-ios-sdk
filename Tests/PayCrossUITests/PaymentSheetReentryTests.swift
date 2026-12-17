@@ -100,7 +100,7 @@ final class PaymentSheetReentryTests: XCTestCase {
         }
         let firstHost = try await awaitPresentedHost(on: root)
         firstHost.rootView.model.cancel()
-        let outcome = await fulfillment(of: [firstResolved], timeout: 5)
+        let outcome = await XCTWaiter.fulfillment(of: [firstResolved], timeout: 5)
         guard outcome == .completed else {
             XCTFail("present did not return within 5 seconds of cancelling the sheet")
             return
