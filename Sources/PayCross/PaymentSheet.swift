@@ -100,7 +100,13 @@ final class PaymentHostController: UIHostingController<PaymentSheetView> {
             guard presentingViewController != nil else {
                 return continuation.resume()
             }
-            dismiss(animated: true) { continuation.resume() }
+            // WHY: dismissing while the presentation still animates can leave the dismiss completion uncalled, so the dismissal waits for the transition to end.
+            guard let transition = transitionCoordinator else {
+                return dismiss(animated: true) { continuation.resume() }
+            }
+            transition.animate(alongsideTransition: nil) { _ in
+                self.dismiss(animated: true) { continuation.resume() }
+            }
         }
     }
 }

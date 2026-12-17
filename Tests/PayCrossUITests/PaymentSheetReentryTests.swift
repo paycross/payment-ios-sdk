@@ -92,9 +92,19 @@ final class PaymentSheetReentryTests: XCTestCase {
     func testASessionCanBePresentedAgainAfterItsSheetCloses() async throws {
         let root = makeRoot()
         let token = try sessionToken("sess_reopen")
-        let firstTask = Task { @MainActor in await PaymentSheet(sessionToken: token).present(from: root) }
+        let firstResolved = expectation(description: "first sheet resolved")
+        let firstTask = Task<PaymentResult, Never> { @MainActor in
+            let result = await PaymentSheet(sessionToken: token).present(from: root)
+            firstResolved.fulfill()
+            return result
+        }
         let firstHost = try await awaitPresentedHost(on: root)
         firstHost.rootView.model.cancel()
+        let outcome = await fulfillment(of: [firstResolved], timeout: 5)
+        guard outcome == .completed else {
+            XCTFail("present did not return within 5 seconds of cancelling the sheet")
+            return
+        }
         let first = await firstTask.value
         XCTAssertEqual(first, .cancelled(transactionID: nil))
         try await awaitDismissed(root)
