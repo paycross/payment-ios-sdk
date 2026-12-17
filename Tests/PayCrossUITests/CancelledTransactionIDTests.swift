@@ -107,5 +107,63 @@ final class CancelledTransactionIDTests: XCTestCase {
 
         XCTAssertEqual(outcome, .cancelled(transactionID: nil))
     }
+
+    private actor HangingPresenter: ThreeDSPresenting {
+        private var dismissed = false
+        private var waiting: CheckedContinuation<ThreeDSOutcome, Never>?
+
+        func present(_ step: ThreeDSStep) async -> ThreeDSOutcome {
+            if dismissed { return .failed }
+            return await withCheckedContinuation { waiting = $0 }
+        }
+
+        func dismiss() async {
+            dismissed = true
+            waiting?.resume(returning: .failed)
+            waiting = nil
+        }
+    }
+
+    private actor SteppedScheduler: FlowScheduler {
+        private var sleepers: [CheckedContinuation<Void, Never>] = []
+
+        func sleep(for duration: Duration) async {
+            await withCheckedContinuation { sleepers.append($0) }
+        }
+
+        func elapsed() async -> Duration { .zero }
+
+        func step() {
+            for sleeper in sleepers { sleeper.resume() }
+            sleepers.removeAll()
+        }
+    }
+
+    func testCancellingAChallengeThatWasApprovedReportsTheSuccess() async {
+        let success = Data(#"{"transaction_id":"txn_live","status":"success","amount":2599,"currency":"EUR"}"#.utf8)
+        let transport = StubTransport(replies: [
+            .init(body: Data(#"{"success":true,"transaction_id":"txn_live"}"#.utf8)),
+            .init(body: Data(#"{"transaction_id":"txn_live","status":"threeds_challenge","action":{"url":"about:blank","method":"GET"}}"#.utf8)),
+            .init(body: success), .init(body: success), .init(body: success), .init(body: success)
+        ])
+        let model = makeModel(transport: transport)
+        model.threeDSPresenter = HangingPresenter()
+        let scheduler = SteppedScheduler()
+        model.scheduler = scheduler
+        typeACard(into: model)
+
+        model.pay()
+        await transport.hasBeenAsked(for: 2)
+        let outcome = await result(of: model) { model.cancelFromChallenge() }
+
+        XCTAssertEqual(
+            outcome,
+            .succeeded(
+                transactionID: "txn_live", status: "success",
+                amount: Amount(minorUnits: 2599, currencyCode: "EUR"), savedCardToken: nil
+            )
+        )
+        await scheduler.step()
+    }
 }
 #endif

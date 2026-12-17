@@ -21,6 +21,7 @@ import PayCrossCore
 /// Nothing throws: a decline is returned as `.failed`, not as a Swift `Error`.
 @MainActor
 public final class PaymentSheet {
+    private static var openSessions: Set<String> = []
     private let sessionToken: String
 
     /// Creates a sheet for a session token from your server. The session decides
@@ -31,6 +32,7 @@ public final class PaymentSheet {
 
     /// Presents the sheet and resolves when the payment reaches a terminal state
     /// or the shopper dismisses it.
+    /// While a sheet for the same session is open, a second call returns `.failed(transactionID: nil, recovery: .contactSupport)` at once and presents nothing.
     public func present(from presenter: UIViewController) async -> PaymentResult {
         guard let configuration = PayCrossAPI.configuration, configuration.environment.isUsable else {
             assertionFailure("PayCrossAPI.configure(environment:) must be called first")
@@ -48,6 +50,11 @@ public final class PaymentSheet {
             return .failed(transactionID: nil, recovery: .restart)
         }
 
+        guard Self.openSessions.insert(claims.sessionID).inserted else {
+            return .failed(transactionID: nil, recovery: .contactSupport)
+        }
+        defer { Self.openSessions.remove(claims.sessionID) }
+
         SheetLanguage.install(LocaleResolution.resolve(
             override: configuration.locale,
             device: DeviceLanguages.preferred()
@@ -61,13 +68,14 @@ public final class PaymentSheet {
 
         let host = PaymentHostController(model: model)
         host.isModalInPresentation = true
+        host.presenter = presenter
         model.threeDSPresenter = WebKitThreeDSPresenter(
             host: host,
             surfaceColor: model.appearance.uiColor(\.surface)
         ) { [weak model] in
             model?.cancelFromChallenge()
         }
-        presenter.present(host, animated: true)
+        presenter.present(host, animated: true) { host.presentationDidEnd() }
 
         let result = await model.awaitResult()
         await host.dismissSelf()
@@ -88,12 +96,35 @@ final class PaymentHostController: UIHostingController<PaymentSheetView> {
         fatalError("init(coder:) is not supported")
     }
 
+    weak var presenter: UIViewController?
+
+    private var presentationEnded = false
+
+    private var dismissWhenPresented: (() -> Void)?
+
+    func presentationDidEnd() {
+        presentationEnded = true
+        dismissWhenPresented?()
+        dismissWhenPresented = nil
+    }
+
     func dismissSelf() async {
         await withCheckedContinuation { continuation in
-            guard presentingViewController != nil else {
+            let target: UIViewController
+            if let presentingViewController {
+                target = presentingViewController
+            } else if let presenter, presenter.presentedViewController === self {
+                target = presenter
+            } else {
                 return continuation.resume()
             }
-            dismiss(animated: true) { continuation.resume() }
+            let dismissNow = { target.dismiss(animated: true) { continuation.resume() } }
+            // Dismissing before the present call's completion can leave the dismiss completion uncalled, so the dismissal waits for presentationDidEnd().
+            guard presentationEnded else {
+                dismissWhenPresented = dismissNow
+                return
+            }
+            dismissNow()
         }
     }
 }
@@ -172,7 +203,10 @@ final class PaymentSheetModel: ObservableObject {
     private(set) var removalTask: Task<Void, Never>?
     private(set) var lastTransactionID: String?
     private var keyedAttempt: (key: String, card: CardData, fieldValues: [String: [String: String]])?
+    private var unansweredWalletKey: String?
+    private var isLeavingChallenge = false
     var threeDSPresenter: (any ThreeDSPresenting)?
+    var scheduler: any FlowScheduler = ContinuousScheduler()
     private let walletAuthorizer: (any WalletAuthorizing)?
 
     private let transport: any HTTPTransport
@@ -399,14 +433,23 @@ final class PaymentSheetModel: ObservableObject {
 
     func cancel() {
         guard !isLoading else { return }
-        cancelFromChallenge()
+        paymentTask?.cancel()
+        paymentTask = nil
+        finish(.cancelled(transactionID: lastTransactionID))
     }
 
     // WHY: a challenge that never returns must not trap the shopper, so this skips the in-flight guard.
     func cancelFromChallenge() {
-        paymentTask?.cancel()
-        paymentTask = nil
-        finish(.cancelled(transactionID: lastTransactionID))
+        guard let transactionID = lastTransactionID, !isLeavingChallenge else { return }
+        isLeavingChallenge = true
+        Task { [self] in
+            await threeDSPresenter?.dismiss()
+            let status = try? await makeClient().status(transactionID: transactionID)
+            finish(
+                status.map { PaymentFlowReducer.resultAfterChallengeCancel($0, claims: claims) }
+                    ?? .cancelled(transactionID: transactionID)
+            )
+        }
     }
 
     func setConcealed(_ concealed: Bool) { isConcealed = concealed }
@@ -476,7 +519,9 @@ final class PaymentSheetModel: ObservableObject {
                 self.startSessionDeadline()
 
             case .failed(let message):
+                #if DEBUG
                 print("PayCross: Apple Pay refused: \(message)")
+                #endif
                 self.reArmAfterWalletDecline(
                     with: L(
                         "paycross_apple_pay_unavailable",
@@ -527,6 +572,7 @@ final class PaymentSheetModel: ObservableObject {
     }
 
     private func reArm(showing event: CardFormEvent) {
+        guard !isLeavingChallenge else { return }
         isLoading = false
         CardFormReducer.reduce(state: &form, event: event)
         startSessionDeadline()
@@ -549,6 +595,7 @@ final class PaymentSheetModel: ObservableObject {
             client: makeClient(),
             // A missing presenter reports .failed, so an unanswered challenge is not shown as answered.
             presenter: threeDSPresenter ?? ThreeDSPresenterStub(),
+            scheduler: scheduler,
             claims: claims,
             messages: flowMessages,
             onTransactionID: { [weak self] id in
@@ -588,7 +635,11 @@ final class PaymentSheetModel: ObservableObject {
                 groups: activeFieldGroups, values: fieldValues
             ).nilIfEmpty
         )
-        return await runner.run(request)
+        let key = unansweredWalletKey ?? makeClient().newIdempotencyKey()
+        let outcome = await runner.run(request, idempotencyKey: key)
+        let responded = await runner.serverResponded
+        unansweredWalletKey = responded ? nil : key
+        return outcome
     }
 
     private func finish(_ result: PaymentResult) {
