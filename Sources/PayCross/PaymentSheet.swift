@@ -110,10 +110,15 @@ final class PaymentHostController: UIHostingController<PaymentSheetView> {
 
     func dismissSelf() async {
         await withCheckedContinuation { continuation in
-            guard let presenter, presenter.presentedViewController === self else {
+            let target: UIViewController
+            if let presentingViewController {
+                target = presentingViewController
+            } else if let presenter, presenter.presentedViewController === self {
+                target = presenter
+            } else {
                 return continuation.resume()
             }
-            let dismissNow = { presenter.dismiss(animated: true) { continuation.resume() } }
+            let dismissNow = { target.dismiss(animated: true) { continuation.resume() } }
             // Dismissing before the present call's completion can leave the dismiss completion uncalled, so the dismissal waits for presentationDidEnd().
             guard presentationEnded else {
                 dismissWhenPresented = dismissNow
