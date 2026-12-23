@@ -21,7 +21,11 @@ import PayCrossCore
 /// Nothing throws: a decline is returned as `.failed`, not as a Swift `Error`.
 @MainActor
 public final class PaymentSheet {
+    private static var openSessions: Set<String> = []
     private let sessionToken: String
+
+    /// Called on the main actor for each payment attempt that fails while the sheet is open. It is not the outcome of the payment: the PaymentResult and your server's webhook decide. Do not fulfil or cancel an order, create a new session, or present anything from it. Set it before present(from:). Attempts are not delivered later if the app is killed. A reopened sheet can report the last failed attempt again, so deduplicate by transaction id.
+    public var onFailedAttempt: (@MainActor (FailedPaymentAttempt) -> Void)?
 
     /// Creates a sheet for a session token from your server. The session decides
     /// the saved cards, field groups and whether saving is offered.
@@ -31,6 +35,8 @@ public final class PaymentSheet {
 
     /// Presents the sheet and resolves when the payment reaches a terminal state
     /// or the shopper dismisses it.
+    /// A sheet reopened for the same session while the bank is still waiting shows the form, not the old challenge.
+    /// While a sheet for the same session is open, a second call returns `.failed(transactionID: nil, recovery: .contactSupport)` at once and presents nothing.
     public func present(from presenter: UIViewController) async -> PaymentResult {
         guard let configuration = PayCrossAPI.configuration, configuration.environment.isUsable else {
             assertionFailure("PayCrossAPI.configure(environment:) must be called first")
@@ -45,8 +51,17 @@ public final class PaymentSheet {
         }
 
         if claims.isExpired() {
-            return .failed(transactionID: nil, recovery: .restart)
+            // WHY: an earlier run may have paid, and nothing tells the SDK that it did not.
+            return .pending(
+                transactionID: PaymentLedger.shared.doubt(for: claims.sessionID).transactionID,
+                reason: .serverVerify
+            )
         }
+
+        guard Self.openSessions.insert(claims.sessionID).inserted else {
+            return .failed(transactionID: nil, recovery: .contactSupport)
+        }
+        defer { Self.openSessions.remove(claims.sessionID) }
 
         SheetLanguage.install(LocaleResolution.resolve(
             override: configuration.locale,
@@ -56,18 +71,21 @@ public final class PaymentSheet {
         let model = PaymentSheetModel(
             sessionToken: sessionToken,
             claims: claims,
-            configuration: configuration
+            configuration: configuration,
+            ledger: PaymentLedger.shared
         )
+        model.onFailedAttempt = onFailedAttempt
 
         let host = PaymentHostController(model: model)
         host.isModalInPresentation = true
+        host.presenter = presenter
         model.threeDSPresenter = WebKitThreeDSPresenter(
             host: host,
             surfaceColor: model.appearance.uiColor(\.surface)
         ) { [weak model] in
             model?.cancelFromChallenge()
         }
-        presenter.present(host, animated: true)
+        presenter.present(host, animated: true) { host.presentationDidEnd() }
 
         let result = await model.awaitResult()
         await host.dismissSelf()
@@ -88,12 +106,35 @@ final class PaymentHostController: UIHostingController<PaymentSheetView> {
         fatalError("init(coder:) is not supported")
     }
 
+    weak var presenter: UIViewController?
+
+    private var presentationEnded = false
+
+    private var dismissWhenPresented: (() -> Void)?
+
+    func presentationDidEnd() {
+        presentationEnded = true
+        dismissWhenPresented?()
+        dismissWhenPresented = nil
+    }
+
     func dismissSelf() async {
         await withCheckedContinuation { continuation in
-            guard presentingViewController != nil else {
+            let target: UIViewController
+            if let presentingViewController {
+                target = presentingViewController
+            } else if let presenter, presenter.presentedViewController === self {
+                target = presenter
+            } else {
                 return continuation.resume()
             }
-            dismiss(animated: true) { continuation.resume() }
+            let dismissNow = { target.dismiss(animated: true) { continuation.resume() } }
+            // Dismissing before the present call's completion can leave the dismiss completion uncalled, so the dismissal waits for presentationDidEnd().
+            guard presentationEnded else {
+                dismissWhenPresented = dismissNow
+                return
+            }
+            dismissNow()
         }
     }
 }
@@ -172,10 +213,17 @@ final class PaymentSheetModel: ObservableObject {
     private(set) var removalTask: Task<Void, Never>?
     private(set) var lastTransactionID: String?
     private var keyedAttempt: (key: String, card: CardData, fieldValues: [String: [String: String]])?
+    private var unansweredWalletKey: String?
+    private var isLeavingChallenge = false
+    var onFailedAttempt: (@MainActor (FailedPaymentAttempt) -> Void)?
+    private var reportedTransactionIDs: Set<String> = []
+    private var hasFinished = false
     var threeDSPresenter: (any ThreeDSPresenting)?
+    var scheduler: any FlowScheduler = ContinuousScheduler()
     private let walletAuthorizer: (any WalletAuthorizing)?
 
     private let transport: any HTTPTransport
+    private let ledger: PaymentLedger
 
     private let deviceCanPay: @Sendable () -> Bool
 
@@ -189,8 +237,10 @@ final class PaymentSheetModel: ObservableObject {
         },
         sessionData: SessionData? = nil,
         isPreparing: Bool = true,
-        transport: any HTTPTransport = URLSessionTransport()
+        transport: any HTTPTransport = URLSessionTransport(),
+        ledger: PaymentLedger
     ) {
+        self.ledger = ledger
         self.sessionToken = sessionToken
         self.claims = claims
         self.configuration = configuration
@@ -247,7 +297,15 @@ final class PaymentSheetModel: ObservableObject {
 
         let clock = ContinuousClock()
         let started = clock.now
-        while case .awaitTransaction = SessionResolver.resolve(response, claims: claims),
+        // WHY: without the known id a failed session read would show a payable form over a live payment.
+        let known = ledger.doubt(for: claims.sessionID).transactionID
+        func resolution() -> SessionResolution {
+            SessionResolver.resolve(response, claims: claims, localTransactionID: known)
+        }
+        if case .awaitTransaction = resolution() {
+            ledger.update(claims.sessionID) { $0.unansweredKeys.insert(PaymentDoubt.unkeyed) }
+        }
+        while case .awaitTransaction = resolution(),
               clock.now - started < FlowLimits.pollDeadline {
             do { try await clock.sleep(for: FlowLimits.pollInterval) } catch { return }
             if let fresh = try? await makeClient()
@@ -256,12 +314,30 @@ final class PaymentSheetModel: ObservableObject {
             }
         }
 
-        switch SessionResolver.resolve(response, claims: claims) {
+        switch resolution() {
         case .finish(let result):
             isPreparing = false
             finish(result)
 
         case .resume(let transactionID):
+            let isFinished = response?.status == SessionLifecycle.completed
+                || response?.status == SessionLifecycle.expired
+            if transactionID == known, !isFinished {
+                let status = try? await makeClient().status(transactionID: transactionID)
+                let isWaiting = status?.status.hasPrefix("threeds_") == true
+                // WHY: resuming would reopen the challenge the shopper left, and no other card could be used.
+                if isWaiting, response != nil {
+                    showForm(response?.data)
+                    return
+                }
+                // WHY: polling would hold the shopper for minutes with Cancel disabled, unless the payment is this sheet's own. Without the session there is no form to show over a waiting challenge.
+                if isWaiting || (status == nil && (response == nil || lastTransactionID == nil)) {
+                    isPreparing = false
+                    finish(.pending(transactionID: transactionID, reason: .serverVerify))
+                    return
+                }
+            }
+
             // A transaction already exists. Poll it rather than creating another.
             isPreparing = false
             isLoading = true
@@ -279,10 +355,14 @@ final class PaymentSheetModel: ObservableObject {
             finish(.pending(transactionID: nil, reason: .pollTimeout))
 
         case .showForm(let data):
-            applySessionData(data)
-            isPreparing = false
-            startSessionDeadline()
+            showForm(data)
         }
+    }
+
+    private func showForm(_ data: SessionData?) {
+        applySessionData(data)
+        isPreparing = false
+        startSessionDeadline()
     }
 
     private func installLanguage(session sessionLocale: String?) {
@@ -399,14 +479,35 @@ final class PaymentSheetModel: ObservableObject {
 
     func cancel() {
         guard !isLoading else { return }
-        cancelFromChallenge()
+        paymentTask?.cancel()
+        paymentTask = nil
+        finish(ledger.doubt(for: claims.sessionID).cancelResult(lastTransactionID: lastTransactionID))
     }
 
     // WHY: a challenge that never returns must not trap the shopper, so this skips the in-flight guard.
     func cancelFromChallenge() {
-        paymentTask?.cancel()
-        paymentTask = nil
-        finish(.cancelled(transactionID: lastTransactionID))
+        guard let transactionID = lastTransactionID, !isLeavingChallenge else { return }
+        isLeavingChallenge = true
+        Task { [self] in
+            await threeDSPresenter?.dismiss()
+            let status = try? await makeClient().status(transactionID: transactionID)
+            let result = status.map { PaymentFlowReducer.resultAfterChallengeCancel($0, claims: claims) }
+                ?? .pending(transactionID: transactionID, reason: .serverVerify)
+            switch result {
+            case .failed:
+                ledger.update(claims.sessionID) {
+                    if $0.transactionID == transactionID { $0.transactionID = nil }
+                }
+            case .succeeded:
+                ledger.update(claims.sessionID) { $0.unansweredKeys = [] }
+            case .pending, .cancelled:
+                break
+            }
+            if let attempt = status.flatMap({ PaymentFlowReducer.failedAttempt(in: $0) }) {
+                report(attempt)
+            }
+            finish(ledger.doubt(for: claims.sessionID).verdict(on: result))
+        }
     }
 
     func setConcealed(_ concealed: Bool) { isConcealed = concealed }
@@ -476,7 +577,9 @@ final class PaymentSheetModel: ObservableObject {
                 self.startSessionDeadline()
 
             case .failed(let message):
+                #if DEBUG
                 print("PayCross: Apple Pay refused: \(message)")
+                #endif
                 self.reArmAfterWalletDecline(
                     with: L(
                         "paycross_apple_pay_unavailable",
@@ -527,6 +630,7 @@ final class PaymentSheetModel: ObservableObject {
     }
 
     private func reArm(showing event: CardFormEvent) {
+        guard !isLeavingChallenge else { return }
         isLoading = false
         CardFormReducer.reduce(state: &form, event: event)
         startSessionDeadline()
@@ -540,7 +644,7 @@ final class PaymentSheetModel: ObservableObject {
         sessionDeadlineTask = Task { [weak self] in
             try? await Task.sleep(for: remaining)
             guard !Task.isCancelled, let self else { return }
-            self.finish(SessionLifetime.expired)
+            self.finish(self.ledger.doubt(for: self.claims.sessionID).expiryResult)
         }
     }
 
@@ -549,12 +653,25 @@ final class PaymentSheetModel: ObservableObject {
             client: makeClient(),
             // A missing presenter reports .failed, so an unanswered challenge is not shown as answered.
             presenter: threeDSPresenter ?? ThreeDSPresenterStub(),
+            scheduler: scheduler,
             claims: claims,
             messages: flowMessages,
             onTransactionID: { [weak self] id in
                 await MainActor.run { self?.lastTransactionID = id }
+            },
+            ledger: ledger,
+            onFailedAttempt: { [weak self] attempt in
+                await MainActor.run { self?.report(attempt) }
             }
         )
+    }
+
+    private func report(_ attempt: FailedPaymentAttempt) {
+        guard !hasFinished else { return }
+        if let id = attempt.transactionID {
+            guard reportedTransactionIDs.insert(id).inserted else { return }
+        }
+        onFailedAttempt?(attempt)
     }
 
     private func runFlow(with card: CardData) async -> FlowOutcome {
@@ -588,10 +705,15 @@ final class PaymentSheetModel: ObservableObject {
                 groups: activeFieldGroups, values: fieldValues
             ).nilIfEmpty
         )
-        return await runner.run(request)
+        let key = unansweredWalletKey ?? makeClient().newIdempotencyKey()
+        let outcome = await runner.run(request, idempotencyKey: key)
+        let responded = await runner.serverResponded
+        unansweredWalletKey = responded ? nil : key
+        return outcome
     }
 
     private func finish(_ result: PaymentResult) {
+        hasFinished = true
         sessionDeadlineTask?.cancel()
         sessionDeadlineTask = nil
         continuation?.resume(returning: result)

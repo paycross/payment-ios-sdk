@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import WebKit
 import PayCrossCore
 
@@ -14,6 +15,13 @@ final class ThreeDSWebViewController: UIViewController {
     private let surfaceColor: UIColor?
     private var hasFinished = false
     private var webView: WKWebView!
+    let cover = UIView()
+    var openURL: (URL) -> Void = { UIApplication.shared.open($0) }
+    // WHY: the challenge page must not be able to drive the host app's own deep links.
+    private(set) var ownSchemes: Set<String>
+    private var openedWithoutTap = false
+    var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    private var lastTouch: TimeInterval?
 
     var isChallenge: Bool { onCancel != nil }
 
@@ -21,8 +29,10 @@ final class ThreeDSWebViewController: UIViewController {
         action: ThreeDSAction,
         onCancel: (() -> Void)? = nil,
         surfaceColor: UIColor? = nil,
+        hostBundle: Bundle = .main,
         onFinish: @escaping (ThreeDSOutcome) -> Void
     ) {
+        self.ownSchemes = ThreeDSNavigation.declaredSchemes(in: hostBundle.infoDictionary)
         self.action = action
         self.onCancel = onCancel
         self.surfaceColor = surfaceColor
@@ -44,6 +54,11 @@ final class ThreeDSWebViewController: UIViewController {
 
         webView = WKWebView(frame: view.bounds, configuration: configuration)
         webView.navigationDelegate = self
+        // WHY: a bank's button that opens its app by script is not reported as an activated link.
+        webView.addGestureRecognizer(WebTouchRecognizer { [weak self] in
+            guard let self else { return }
+            self.lastTouch = self.uptime()
+        })
         view.addSubview(webView)
 
         if isChallenge {
@@ -60,7 +75,33 @@ final class ThreeDSWebViewController: UIViewController {
             view.accessibilityElementsHidden = true
         }
 
+        cover.backgroundColor = .systemBackground
+        cover.isHidden = true
+        cover.frame = view.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(cover)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(showCover),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(hideCover),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+
         load()
+    }
+
+    @objc private func showCover() {
+        cover.isHidden = false
+    }
+
+    @objc private func hideCover() {
+        cover.isHidden = true
     }
 
     private func installCancelBar() {
@@ -128,9 +169,46 @@ final class ThreeDSWebViewController: UIViewController {
         hasFinished = true
         onFinish(outcome)
     }
+
+    func policy(
+        for url: URL,
+        tapped activatedLink: Bool,
+        fromMainFrame: Bool
+    ) -> WKNavigationActionPolicy {
+        let link = ThreeDSNavigation.link(for: url.absoluteString, ownSchemes: ownSchemes)
+        if link == .load { return .allow }
+        let tapped = activatedLink || lastTouch.map { uptime() - $0 < 1 } == true
+        // WHY: banks redirect to their app by script, so one untapped open is allowed; more would let a loop trap the shopper.
+        if link == .openApp, isChallenge, fromMainFrame, tapped || !openedWithoutTap {
+            if !tapped { openedWithoutTap = true }
+            openURL(url)
+        }
+        return .cancel
+    }
+
+    private func fail(with error: any Error) {
+        let error = error as NSError
+        let failingURL = error.userInfo[NSURLErrorFailingURLStringErrorKey] as? String
+        if ThreeDSNavigation.endsStep(failingURL: failingURL, domain: error.domain, code: error.code) {
+            finish(.failed)
+        }
+    }
 }
 
 extension ThreeDSWebViewController: WKNavigationDelegate {
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url else { return .allow }
+        return policy(
+            for: url,
+            tapped: navigationAction.navigationType == .linkActivated,
+            fromMainFrame: navigationAction.sourceFrame.isMainFrame
+                && navigationAction.targetFrame?.isMainFrame != false
+        )
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let url = webView.url?.absoluteString else { return }
@@ -144,7 +222,7 @@ extension ThreeDSWebViewController: WKNavigationDelegate {
         didFail navigation: WKNavigation!,
         withError error: any Error
     ) {
-        finish(.failed)
+        fail(with: error)
     }
 
     func webView(
@@ -152,7 +230,7 @@ extension ThreeDSWebViewController: WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: any Error
     ) {
-        finish(.failed)
+        fail(with: error)
     }
 
     // Default handling keeps ATS and system trust evaluation in charge, so an invalid
@@ -165,6 +243,32 @@ extension ThreeDSWebViewController: WKNavigationDelegate {
         completionHandler: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         completionHandler(.performDefaultHandling, nil)
+    }
+}
+
+// WHY: it only notes the touch and fails, so the page's own gestures are left alone.
+final class WebTouchRecognizer: UIGestureRecognizer {
+
+    private let onTouch: () -> Void
+
+    init(onTouch: @escaping () -> Void) {
+        self.onTouch = onTouch
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
     }
 }
 

@@ -28,10 +28,38 @@ switch await sheet.present(from: viewController) {
 case .succeeded(let transactionID, _, _, let savedCardToken): …
 case .failed(_, let recovery) where recovery.isRetryable: …
 case .failed: …
-case .pending(let transactionID, _): … // Outcome unknown. Reconcile server-side.
-case .cancelled(let transactionID): …
+case .pending(let transactionID, _): … // Outcome unknown. Check your server.
+case .cancelled(let transactionID): … // Dismissed. It may still complete. Check your server.
 }
 ```
+
+## Results
+
+- `.pending` means the outcome is unknown. It also follows a Pay that got no answer, even if a later, different Pay is declined, and a 3-D Secure cancel whose status could not be read or is not final.
+- A 3-D Secure cancel while the bank still waits for the customer is `.cancelled`, and that payment may still complete.
+- A token already expired when the sheet opens gives `.pending`, with a `nil` id if none is known. Ask your server, then create a new session if nothing was paid.
+- A sheet reopened for the same session while the bank is still waiting shows the form, not the old challenge. Closing it without paying gives `.pending` with the transaction id.
+- Check your server on `.pending`, on `.cancelled` and after an app restart.
+
+## Failed attempts
+
+`onFailedAttempt` reports each failed payment attempt, also when the sheet stays open for a retry.
+
+```swift
+let sheet = PaymentSheet(sessionToken: token)
+sheet.onFailedAttempt = { attempt in
+    log(attempt.transactionID, attempt.recovery)
+}
+let result = await sheet.present(from: viewController)
+```
+
+- It is called on the main actor for each payment attempt that fails while the sheet is open.
+- It is not the outcome of the payment: the `PaymentResult` and your server's webhook decide. The webhook is the source of truth.
+- Do not fulfil or cancel an order, create a new session, or present anything from it.
+- Set it before `present(from:)`.
+- Attempts are not delivered later if the app is killed.
+- A refused Pay, or one that could not leave the phone, has no transaction id. An unanswered Pay is not reported.
+- A reopened sheet can report the last failed attempt again, so deduplicate by transaction id.
 
 ## Apple Pay
 

@@ -156,4 +156,34 @@ package enum PaymentFlowReducer {
         } ?? "null"
         return "\(status)|\(action.url)|\(data)"
     }
+
+    package static func failedAttempt(in status: StatusResponse) -> FailedPaymentAttempt? {
+        guard TransactionStatus(rawValue: status.status) == .failed else { return nil }
+        let recovery = Recovery(apiValue: status.recovery)
+        guard recovery != .verifyBeforeRetry else { return nil }
+        return FailedPaymentAttempt(transactionID: status.transactionID, recovery: recovery)
+    }
+
+    package static func resultAfterChallengeCancel(
+        _ status: StatusResponse,
+        claims: SessionClaims?
+    ) -> PaymentResult {
+        var state = PaymentFlowState(claims: claims)
+        let effects = reduce(state: &state, event: .statusReceived(status))
+        for effect in effects {
+            if case .finish(let result) = effect { return result }
+        }
+        if TransactionStatus(rawValue: status.status) == .failed {
+            return .failed(
+                transactionID: status.transactionID,
+                recovery: Recovery(apiValue: status.recovery)
+            )
+        }
+        switch TransactionStatus(rawValue: status.status) {
+        case .threeDSFingerprint, .threeDSChallenge:
+            return .cancelled(transactionID: status.transactionID)
+        default:
+            return .pending(transactionID: status.transactionID, reason: .serverVerify)
+        }
+    }
 }

@@ -28,7 +28,8 @@ final class WalletDeclineTests: XCTestCase {
             deviceCanPay: { true },
             sessionData: nil,
             isPreparing: false,
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
     }
 
@@ -169,6 +170,55 @@ final class WalletDeclineTests: XCTestCase {
         model.setConcealed(false)
         XCTAssertFalse(model.isConcealed)
         XCTAssertEqual(model.form.cvvDigits, "123")
+    }
+
+    func testAnUnansweredWalletSubmitKeepsItsKeyForTheNextTap() async throws {
+        let token = try JSONDecoder().decode(JSONValue.self, from: Data(Self.appleTokenJSON.utf8))
+        let transport = StubTransport(replies: [
+            .init(failure: URLError(.networkConnectionLost)),
+            .init(status: 500)
+        ])
+        let model = makeModel(
+            authorizer: StubAuthorizer(outcome: .authorized(token)),
+            transport: transport
+        )
+        typeACard(into: model)
+
+        model.payWithApplePay()
+        let rearmed = await waitUntil { model.form.inlineError != nil && !model.isLoading }
+        XCTAssertTrue(rearmed, "the lost submit never re-armed the form")
+        model.payWithApplePay()
+        await transport.hasBeenAsked(for: 2)
+
+        let sent = await transport.sent
+        let first = sent[0].value(forHTTPHeaderField: "Idempotency-Key")
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first, sent[1].value(forHTTPHeaderField: "Idempotency-Key"))
+    }
+
+    func testAnAnsweredWalletSubmitGetsANewKey() async throws {
+        let token = try JSONDecoder().decode(JSONValue.self, from: Data(Self.appleTokenJSON.utf8))
+        let transport = StubTransport(replies: [
+            .init(status: 500),
+            .init(status: 500)
+        ])
+        let model = makeModel(
+            authorizer: StubAuthorizer(outcome: .authorized(token)),
+            transport: transport
+        )
+        typeACard(into: model)
+
+        model.payWithApplePay()
+        let answered = await waitUntil { model.form.inlineError != nil && !model.isLoading }
+        XCTAssertTrue(answered, "the declined submit never re-armed the form")
+        model.payWithApplePay()
+        await transport.hasBeenAsked(for: 2)
+
+        let sent = await transport.sent
+        XCTAssertNotEqual(
+            sent[0].value(forHTTPHeaderField: "Idempotency-Key"),
+            sent[1].value(forHTTPHeaderField: "Idempotency-Key")
+        )
     }
 }
 

@@ -67,6 +67,51 @@ final class ThreeDSNavigationTests: XCTestCase {
         )
     }
 
+    // MARK: - Links and load errors
+
+    func testOnlyWebPagesLoadInTheChallenge() {
+        let table: [(String, ThreeDSLink)] = [
+            ("https://acs.issuer-bank.com/challenge", .load),
+            ("about:blank", .load),
+            ("bankid:///", .openApp),
+            ("FILE:///x", .block),
+            ("javascript:1", .block),
+            ("content://x", .block),
+            ("intent://x", .block),
+            ("sms:+100?body=x", .block),
+            ("tel:+100", .block),
+            ("facetime://x", .block),
+            ("mailto:a@example.com", .block),
+            ("itms-apps://x", .block),
+            ("itms://x", .block),
+            ("itms-appss://x", .block),
+            ("bankid://pay?d={a|b}", .openApp),
+            ("/relative/a:b", .load)
+        ]
+        for (url, expected) in table {
+            XCTAssertEqual(ThreeDSNavigation.link(for: url), expected, url)
+        }
+    }
+
+    func testTheHostAppsDeclaredSchemesAreBlocked() {
+        let own = ThreeDSNavigation.declaredSchemes(in: [
+            "CFBundleURLTypes": [["CFBundleURLSchemes": ["MerchantApp"]], ["CFBundleURLName": "x"]]
+        ])
+
+        XCTAssertEqual(ThreeDSNavigation.link(for: "merchantapp://paid", ownSchemes: own), .block)
+        XCTAssertEqual(ThreeDSNavigation.link(for: "bankid:///", ownSchemes: own), .openApp)
+        XCTAssertEqual(ThreeDSNavigation.link(for: "https://a.example", ownSchemes: ["https"]), .load)
+    }
+
+    func testABankLinksLoadErrorKeepsTheStep() {
+        XCTAssertFalse(ThreeDSNavigation.endsStep(failingURL: "bankid:///", domain: "NSURLErrorDomain", code: -1002))
+        XCTAssertFalse(ThreeDSNavigation.endsStep(failingURL: nil, domain: "WebKitErrorDomain", code: 102))
+        XCTAssertTrue(ThreeDSNavigation.endsStep(
+            failingURL: "https://acs.issuer-bank.com/challenge", domain: "NSURLErrorDomain", code: -1009
+        ))
+        XCTAssertTrue(ThreeDSNavigation.endsStep(failingURL: nil, domain: "NSURLErrorDomain", code: -1009))
+    }
+
     // MARK: - Form encoding
 
     func testProviderFieldNamesAreNormalised() {

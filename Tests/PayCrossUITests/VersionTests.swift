@@ -27,7 +27,8 @@ final class VersionTests: XCTestCase {
             configuration: Configuration(
                 environment: .sandbox, testCardPrefill: nil, applePayMerchantIdentifier: nil
             ),
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
 
         await model.load()
@@ -67,7 +68,8 @@ final class VersionTests: XCTestCase {
             configuration: Configuration(
                 environment: .sandbox, testCardPrefill: nil, applePayMerchantIdentifier: nil
             ),
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
 
         await model.load()

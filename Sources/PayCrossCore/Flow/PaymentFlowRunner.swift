@@ -53,14 +53,22 @@ package actor PaymentFlowRunner {
 
     private let messages: FlowMessages
 
+    private let ledger: PaymentLedger?
+
+    private let onFailedAttempt: @Sendable (FailedPaymentAttempt) async -> Void
+
     package init(
         client: PayCrossAPIClient,
         presenter: any ThreeDSPresenting,
         scheduler: any FlowScheduler = ContinuousScheduler(),
         claims: SessionClaims? = nil,
         messages: FlowMessages = .english,
-        onTransactionID: @escaping @Sendable (String) async -> Void = { _ in }
+        onTransactionID: @escaping @Sendable (String) async -> Void = { _ in },
+        ledger: PaymentLedger? = nil,
+        onFailedAttempt: @escaping @Sendable (FailedPaymentAttempt) async -> Void = { _ in }
     ) {
+        self.onFailedAttempt = onFailedAttempt
+        self.ledger = ledger
         self.client = client
         self.presenter = presenter
         self.scheduler = scheduler
@@ -77,7 +85,10 @@ package actor PaymentFlowRunner {
         await runDetached { await self.resumePolling(transactionID: transactionID) }
     }
 
-    package func run(_ request: SubmitCardRequest, idempotencyKey: String? = nil) async -> FlowOutcome {
+    package func run(
+        _ request: SubmitCardRequest,
+        idempotencyKey: String? = nil
+    ) async -> FlowOutcome {
         if Task.isCancelled { return await stopped() }
         let key = idempotencyKey ?? client.newIdempotencyKey()
         // WHY: once the submit may have been received, the caller's cancel must not end the run; the work is detached.
@@ -100,11 +111,15 @@ package actor PaymentFlowRunner {
 
     private func resumePolling(transactionID: String) async -> FlowOutcome {
         state.transactionID = transactionID
+        record { $0.transactionID = transactionID }
         await onTransactionID(transactionID)
         return await poll(transactionID: transactionID)
     }
 
-    private func submitAndPoll(_ request: SubmitCardRequest, idempotencyKey: String) async -> FlowOutcome {
+    private func submitAndPoll(
+        _ request: SubmitCardRequest,
+        idempotencyKey: String
+    ) async -> FlowOutcome {
         switch await submitWithRetry(request, idempotencyKey: idempotencyKey) {
         case .failure(let message):
             return .reArmForm(message: message)
@@ -125,32 +140,68 @@ package actor PaymentFlowRunner {
         case cancelled
     }
 
-    private func submitWithRetry(_ request: SubmitCardRequest, idempotencyKey: String) async -> SubmitResult {
+    private func submitWithRetry(
+        _ request: SubmitCardRequest,
+        idempotencyKey: String
+    ) async -> SubmitResult {
 
-        for _ in 0..<FlowLimits.maxSubmitAttempts {
+        let earlier = currentDoubt()
+
+        for attempt in 0..<FlowLimits.maxSubmitAttempts {
             if Task.isCancelled { return .cancelled }
 
+            record { $0.unansweredKeys.insert(idempotencyKey) }
             let response: SubmitCardResponse
             do {
                 response = try await client.submitCard(request, idempotencyKey: idempotencyKey)
                 serverResponded = true
             } catch let error as PayCrossError {
+                if case .notSent = error {
+                    // WHY: after a retry_after an earlier attempt of this Pay did leave, so only the first proves nothing was sent.
+                    if attempt == 0 && !earlier.unansweredKeys.contains(idempotencyKey) {
+                        settle(idempotencyKey)
+                        await reportRefusedPay()
+                    }
+                    return .failure(messages.networkError)
+                }
                 // Not retried: the request may already have been received.
                 if case .transport = error {
                     return .failure(messages.networkError)
                 }
-                serverResponded = true
                 lastServerDiagnostic = error.serverMessage
+                let isResend = attempt > 0 || earlier.unansweredKeys.contains(idempotencyKey)
+                if isResend && answeredBeforeKeyLookup(error) {
+                    // WHY: a retry_after earlier in this run set it, and the key must still be resent.
+                    serverResponded = false
+                    return .failure(messages.submissionFailed)
+                }
+                serverResponded = !keepsKey(error)
+                if provesNothingStarted(error) {
+                    settle(idempotencyKey)
+                    await reportRefusedPay()
+                }
                 return .failure(messages.submissionFailed)
             } catch {
                 return .failure(messages.networkError)
             }
 
             if response.success == true, let transactionID = response.transactionID {
+                record {
+                    $0.unansweredKeys.remove(idempotencyKey)
+                    // WHY: accepting this Pay proves nothing about an earlier one, and its id is replaced here.
+                    if let replaced = earlier.transactionID, replaced != transactionID {
+                        $0.unansweredKeys.insert(PaymentDoubt.unkeyed)
+                    }
+                    $0.transactionID = transactionID
+                }
                 return .success(transactionID)
             }
 
             guard let retryAfter = response.retryAfter else {
+                if response.success != true {
+                    settle(idempotencyKey)
+                    await reportRefusedPay()
+                }
                 return .failure(response.error ?? messages.submissionFailed)
             }
 
@@ -165,6 +216,54 @@ package actor PaymentFlowRunner {
         return .failure(messages.submissionFailed)
     }
 
+    private func reportRefusedPay() async {
+        await onFailedAttempt(FailedPaymentAttempt(transactionID: nil, recovery: .retry))
+    }
+
+    private func provesNothingStarted(_ error: PayCrossError) -> Bool {
+        switch error {
+        case .http(let status, _):
+            // WHY: the server answers 409 for a key it has already seen, even one still processing.
+            return status < 500 && status != 409
+        case .sessionExpired, .notConfigured, .notSent:
+            return true
+        case .transport, .notFound, .decoding:
+            return false
+        }
+    }
+
+    // WHY: the server gives these before it looks the key up, so they say nothing about an earlier send of it.
+    private func answeredBeforeKeyLookup(_ error: PayCrossError) -> Bool {
+        if case .sessionExpired = error { return true }
+        guard case .http(let status, _) = error else { return false }
+        return status == 403 || status == 429
+    }
+
+    // WHY: a gateway's error is not the server's answer, and a 409 with retry_after is the same Pay still running.
+    private func keepsKey(_ error: PayCrossError) -> Bool {
+        guard case .http(let status, let body) = error else { return false }
+        if status == 502 || status == 504 { return true }
+        guard status == 409, let body else { return false }
+        let response = try? JSONDecoder().decode(SubmitCardResponse.self, from: Data(body.utf8))
+        return response?.retryAfter != nil
+    }
+
+    // MARK: - Doubt
+
+    private func settle(_ idempotencyKey: String) {
+        record { $0.unansweredKeys.remove(idempotencyKey) }
+    }
+
+    private func currentDoubt() -> PaymentDoubt {
+        guard let ledger, let sessionID = state.claims?.sessionID else { return PaymentDoubt() }
+        return ledger.doubt(for: sessionID)
+    }
+
+    private func record(_ change: (inout PaymentDoubt) -> Void) {
+        guard let ledger, let sessionID = state.claims?.sessionID else { return }
+        ledger.update(sessionID, change)
+    }
+
     // MARK: - Poll
 
     private func poll(transactionID: String) async -> FlowOutcome {
@@ -177,13 +276,27 @@ package actor PaymentFlowRunner {
 
             do {
                 let status = try await client.status(transactionID: transactionID)
+                if let failed = PaymentFlowReducer.failedAttempt(in: status) {
+                    await onFailedAttempt(failed)
+                }
+                if TransactionStatus(rawValue: status.status) == .failed,
+                   Recovery(apiValue: status.recovery) != .verifyBeforeRetry {
+                    record {
+                        // WHY: a late decline must not erase a newer id that a reopened sheet recorded.
+                        if $0.transactionID == status.transactionID { $0.transactionID = nil }
+                    }
+                }
                 let effects = PaymentFlowReducer.reduce(
                     state: &state,
                     event: .statusReceived(status),
                     messages: messages
                 )
+                if case .succeeded = state.result {
+                    record { $0.unansweredKeys = [] }
+                }
                 if let outcome = await apply(effects) {
-                    return outcome
+                    guard case .finished(let result) = outcome else { return outcome }
+                    return .finished(currentDoubt().verdict(on: result))
                 }
             } catch {
                 // Transient, so polling continues until the deadline.

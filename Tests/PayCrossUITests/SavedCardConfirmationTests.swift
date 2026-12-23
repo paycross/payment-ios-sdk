@@ -111,7 +111,8 @@ final class SavedCardConfirmationTests: XCTestCase {
             ),
             walletAuthorizer: nil,
             deviceCanPay: { false },
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
         await model.load()
         XCTAssertEqual(model.form.savedCards.map(\.id), [visa, mastercard])

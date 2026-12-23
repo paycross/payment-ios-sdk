@@ -1,6 +1,41 @@
 import Foundation
 
+package enum ThreeDSLink: Sendable, Equatable { case load, openApp, block }
+
 package enum ThreeDSNavigation {
+    package static func link(for url: String, ownSchemes: Set<String> = []) -> ThreeDSLink {
+        switch scheme(of: url) {
+        case nil, "http", "https", "about", "data", "blob":
+            return .load
+        case "file", "content", "javascript", "intent",
+             "sms", "tel", "facetime", "mailto", "itms-apps", "itms", "itms-appss":
+            return .block
+        case let scheme?:
+            return ownSchemes.contains(scheme) ? .block : .openApp
+        }
+    }
+
+    // WHY: before iOS 17 URLComponents rejects a bank link holding a raw brace or pipe, so it cannot be asked.
+    private static func scheme(of url: String) -> String? {
+        guard let colon = url.firstIndex(of: ":") else { return nil }
+        let scheme = url[..<colon]
+        guard let first = scheme.first, first.isASCII, first.isLetter,
+              scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+.-".contains($0)) })
+        else { return nil }
+        return scheme.lowercased()
+    }
+
+    package static func declaredSchemes(in info: [String: Any]?) -> Set<String> {
+        let types = info?["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
+    }
+
+    package static func endsStep(failingURL: String?, domain: String, code: Int) -> Bool {
+        if let failingURL, link(for: failingURL) != .load { return false }
+        // WHY: WebKit reports 102 for a load interrupted by our own cancel of a navigation.
+        return !(domain == "WebKitErrorDomain" && code == 102)
+    }
+
     package static let returnHostSuffixes = ["pay-cross.com", "test-pay-cross.com"]
 
     // EMV 3DS requires exact form field names, but some providers send variants such as `cReq`.

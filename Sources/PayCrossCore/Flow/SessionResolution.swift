@@ -15,19 +15,21 @@ package enum SessionResolver {
         claims: SessionClaims,
         localTransactionID: String? = nil
     ) -> SessionResolution {
-        let resumeID = localTransactionID ?? response?.latestTransactionID.nonEmpty
+        let latestID = response?.latestTransactionID.nonEmpty
+        // WHY: a finished session's own transaction decides it; a remembered id may be an older attempt.
+        let finishedID = latestID ?? localTransactionID
 
         switch response?.status {
         case SessionLifecycle.expired:
-            return .finish(.failed(transactionID: resumeID, recovery: .restart))
+            return .finish(.failed(transactionID: finishedID, recovery: .restart))
 
         case SessionLifecycle.completed:
             // WHY: a completed session without a transaction id is not a success yet; the id can still arrive.
-            guard let resumeID else { return .awaitTransaction }
-            return .resume(transactionID: resumeID)
+            guard let finishedID else { return .awaitTransaction }
+            return .resume(transactionID: finishedID)
 
         default:
-            if let resumeID { return .resume(transactionID: resumeID) }
+            if let resumeID = localTransactionID ?? latestID { return .resume(transactionID: resumeID) }
             return .showForm(response?.data)
         }
     }

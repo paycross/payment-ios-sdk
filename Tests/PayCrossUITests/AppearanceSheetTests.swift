@@ -24,7 +24,8 @@ final class AppearanceSheetTests: XCTestCase {
                 amount: Amount(minorUnits: 2599, currencyCode: "EUR"), expiresAt: nil
             ),
             configuration: Configuration(environment: .sandbox, appearance: appearance),
-            transport: StubTransport(json: json)
+            transport: StubTransport(json: json),
+            ledger: PaymentLedger()
         )
     }
 

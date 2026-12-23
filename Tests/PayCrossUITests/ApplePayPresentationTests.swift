@@ -439,7 +439,8 @@ final class ApplePayPresentationTests: XCTestCase {
             deviceCanPay: { deviceCanPay },
             sessionData: sessionData,
             isPreparing: isPreparing,
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
     }
 

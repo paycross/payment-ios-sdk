@@ -6,6 +6,7 @@ actor StubTransport: HTTPTransport {
     struct Reply {
         var status: Int = 200
         var body: Data = Data("{}".utf8)
+        var failure: URLError? = nil
     }
 
     private var replies: [Reply]
@@ -29,6 +30,7 @@ actor StubTransport: HTTPTransport {
         waiters.removeAll { $0.count <= sent.count }
 
         let reply = replies.isEmpty ? Reply() : replies.removeFirst()
+        if let failure = reply.failure { throw failure }
         let response = HTTPURLResponse(
             url: request.url ?? URL(fileURLWithPath: "/"),
             statusCode: reply.status, httpVersion: nil, headerFields: nil

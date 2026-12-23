@@ -198,7 +198,8 @@ final class TestIdentifierTests: XCTestCase {
             configuration: Configuration(environment: .sandbox),
             sessionData: isPreparing ? nil : SessionData(),
             isPreparing: isPreparing,
-            transport: StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#)
+            transport: StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#),
+            ledger: PaymentLedger()
         )
     }
 

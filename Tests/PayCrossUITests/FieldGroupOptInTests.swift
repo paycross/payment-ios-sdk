@@ -311,7 +311,8 @@ final class FieldGroupOptInTests: XCTestCase {
             ),
             walletAuthorizer: nil,
             deviceCanPay: { false },
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
         await model.load()
         XCTAssertEqual(
