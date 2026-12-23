@@ -7,23 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
+**Upgrading:** some cases that used to be cancelled or failed are now `.pending`, so handle `.pending` by asking your server.
+
 ### Added
 
-- `PaymentSheet.onFailedAttempt` reports each failed payment attempt while the sheet stays open.
+- `PaymentSheet.onFailedAttempt` reports each failed payment attempt, also while the sheet stays open.
 
 ### Changed
 
-- Cancel after a Pay that got no answer returns `.pending` with reason `server_verify`, not `.cancelled`.
-- A token that expires on the open form after a Pay that got no answer returns `.pending`, not a `restart` failure.
-- A 3-D Secure cancel returns `.pending` when the status read fails or the status is not final, unless the bank is still waiting for the customer.
-- A token already expired at open returns `.pending`, not a `restart` failure.
-- After a Pay that got no answer, a later final decline or cancel returns `.pending` until a payment succeeds or that Pay's own outcome is known.
-- A Pay that could not leave the device (offline, or the host not found or unreachable) leaves nothing in doubt.
-- The 3-D Secure challenge does not open `sms`, `tel`, `facetime`, `mailto`, App Store or the host app's own links, and opens at most one link per challenge without a tap.
+- Cancel after a Pay that got no clear answer (no reply, or a server error), or while a payment may still be running, returns `.pending` with reason `server_verify`, not `.cancelled`.
+- A token that expires on the open form in those cases returns `.pending`, not a `restart` failure.
+- A token already expired when the sheet opens returns `.pending`, not a `restart` failure.
+- After a Pay that got no clear answer, a later decline or cancel returns `.pending` until a payment succeeds or that Pay's own outcome is known.
+- Cancel during 3-D Secure reads the status first: it can return `.succeeded`, `.failed` or `.pending`, and `.cancelled` only while the bank is still waiting for the customer.
+- A sheet reopened while the bank is still waiting in 3-D Secure shows the form, not the old challenge.
+- A reopened sheet that cannot read where an earlier payment stands returns `.pending`.
+- A second sheet for a session that already has one open presents nothing and returns `.failed` with recovery `contactSupport`.
+- A Pay that could not leave the device (offline, or the server not reachable) does not by itself make a later cancel `.pending`.
+- Paying again with Apple Pay after an unanswered Apple Pay, or with either method after a gateway error, does not start a second charge.
+- The 3-D Secure challenge does not open `sms`, `tel`, `facetime`, `mailto`, App Store or your app's own links, and opens at most one app link without a tap.
+- The 3-D Secure screen is hidden in the app-switcher snapshot.
+- The detail of an Apple Pay refusal is logged in debug builds only.
 
 ### Fixed
 
 - Links from the 3-D Secure challenge to a bank app open that app and do not end the step.
+- A result that arrives while the sheet is still opening now closes the sheet and is returned.
 
 ## [0.9.1] - 2026-12-16
 
@@ -583,7 +594,8 @@ Initial public release.
   merchant-facing types; internal collaborators moved to package access.
 - The payments client no longer caches status poll responses.
 
-[Unreleased]: https://github.com/paycross/payment-ios-sdk/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/paycross/payment-ios-sdk/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/paycross/payment-ios-sdk/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.9.1
 [0.9.0]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.9.0
 [0.8.1]: https://github.com/paycross/payment-ios-sdk/releases/tag/v0.8.1
