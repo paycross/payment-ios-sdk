@@ -3,15 +3,32 @@ import Foundation
 package enum ThreeDSLink: Sendable, Equatable { case load, openApp, block }
 
 package enum ThreeDSNavigation {
-    package static func link(for url: String) -> ThreeDSLink {
-        switch URLComponents(string: url)?.scheme?.lowercased() {
+    package static func link(for url: String, ownSchemes: Set<String> = []) -> ThreeDSLink {
+        switch scheme(of: url) {
         case nil, "http", "https", "about", "data", "blob":
             return .load
-        case "file", "content", "javascript", "intent":
+        case "file", "content", "javascript", "intent",
+             "sms", "tel", "facetime", "mailto", "itms-apps", "itms", "itms-appss":
             return .block
-        default:
-            return .openApp
+        case let scheme?:
+            return ownSchemes.contains(scheme) ? .block : .openApp
         }
+    }
+
+    // WHY: before iOS 17 URLComponents rejects a bank link holding a raw brace or pipe, so it cannot be asked.
+    private static func scheme(of url: String) -> String? {
+        guard let colon = url.firstIndex(of: ":") else { return nil }
+        let scheme = url[..<colon]
+        guard let first = scheme.first, first.isASCII, first.isLetter,
+              scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+.-".contains($0)) })
+        else { return nil }
+        return scheme.lowercased()
+    }
+
+    /// The URL schemes an Info.plist registers, lowercased.
+    package static func declaredSchemes(in info: [String: Any]?) -> Set<String> {
+        let types = info?["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
     }
 
     package static func endsStep(failingURL: String?, domain: String, code: Int) -> Bool {

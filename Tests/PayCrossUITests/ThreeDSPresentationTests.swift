@@ -266,6 +266,54 @@ final class ThreeDSPresentationTests: XCTestCase {
         XCTAssertEqual(outcomes, [])
     }
 
+    // WHY: a delegate method whose signature does not match WebKit's is silently never called.
+    func testWebKitAsksTheControllerAboutEveryNavigation() {
+        let controller = ThreeDSWebViewController(
+            action: ThreeDSAction(url: "about:blank", method: "GET")
+        ) { _ in }
+
+        XCTAssertTrue(controller.responds(
+            to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:")
+        ))
+    }
+
+    func testAPageOpensOneLinkWithoutATapAndNoneFromAFrame() throws {
+        let bank = try XCTUnwrap(URL(string: "bankid:///"))
+        var opened = 0
+        let challenge = ThreeDSWebViewController(
+            action: ThreeDSAction(url: "about:blank", method: "GET"), onCancel: {}
+        ) { _ in }
+        challenge.openURL = { _ in opened += 1 }
+
+        _ = challenge.policy(for: bank, fromMainFrame: false)
+        _ = challenge.policy(for: bank, tapped: true, fromMainFrame: false)
+        XCTAssertEqual(opened, 0, "a frame must not leave the app")
+
+        _ = challenge.policy(for: bank)
+        _ = challenge.policy(for: bank)
+        XCTAssertEqual(opened, 1)
+
+        _ = challenge.policy(for: bank, tapped: true)
+        XCTAssertEqual(opened, 2)
+
+        challenge.webView(WKWebView(), didCommit: nil)
+        _ = challenge.policy(for: bank)
+        XCTAssertEqual(opened, 3)
+    }
+
+    func testTheHostAppsOwnSchemeIsNotOpened() throws {
+        let own = try XCTUnwrap(URL(string: "merchantapp://paid?ok=1"))
+        var opened: [URL] = []
+        let challenge = ThreeDSWebViewController(
+            action: ThreeDSAction(url: "about:blank", method: "GET"), onCancel: {}
+        ) { _ in }
+        challenge.openURL = { opened.append($0) }
+        challenge.ownSchemes = ["merchantapp"]
+
+        XCTAssertEqual(challenge.policy(for: own, tapped: true), .cancel)
+        XCTAssertEqual(opened, [])
+    }
+
     // MARK: - The keypad the card form left behind
 
     func testPresentingAChallengePutsTheFormsKeypadAway() async throws {

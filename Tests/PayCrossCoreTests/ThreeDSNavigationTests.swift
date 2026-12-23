@@ -77,11 +77,30 @@ final class ThreeDSNavigationTests: XCTestCase {
             ("FILE:///x", .block),
             ("javascript:1", .block),
             ("content://x", .block),
-            ("intent://x", .block)
+            ("intent://x", .block),
+            ("sms:+100?body=x", .block),
+            ("tel:+100", .block),
+            ("facetime://x", .block),
+            ("mailto:a@example.com", .block),
+            ("itms-apps://x", .block),
+            ("itms://x", .block),
+            ("itms-appss://x", .block),
+            ("bankid://pay?d={a|b}", .openApp),
+            ("/relative/a:b", .load)
         ]
         for (url, expected) in table {
             XCTAssertEqual(ThreeDSNavigation.link(for: url), expected, url)
         }
+    }
+
+    func testTheHostAppsDeclaredSchemesAreBlocked() {
+        let own = ThreeDSNavigation.declaredSchemes(in: [
+            "CFBundleURLTypes": [["CFBundleURLSchemes": ["MerchantApp"]], ["CFBundleURLName": "x"]]
+        ])
+
+        XCTAssertEqual(ThreeDSNavigation.link(for: "merchantapp://paid", ownSchemes: own), .block)
+        XCTAssertEqual(ThreeDSNavigation.link(for: "bankid:///", ownSchemes: own), .openApp)
+        XCTAssertEqual(ThreeDSNavigation.link(for: "https://a.example", ownSchemes: ["https"]), .load)
     }
 
     func testABankLinksLoadErrorKeepsTheStep() {

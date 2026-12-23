@@ -16,6 +16,9 @@ final class ThreeDSWebViewController: UIViewController {
     private var webView: WKWebView!
     let cover = UIView()
     var openURL: (URL) -> Void = { UIApplication.shared.open($0) }
+    // WHY: the challenge page must not be able to drive the host app's own deep links.
+    var ownSchemes = ThreeDSNavigation.declaredSchemes(in: Bundle.main.infoDictionary)
+    private var openedWithoutTap = false
 
     var isChallenge: Bool { onCancel != nil }
 
@@ -157,10 +160,18 @@ final class ThreeDSWebViewController: UIViewController {
         onFinish(outcome)
     }
 
-    func policy(for url: URL) -> WKNavigationActionPolicy {
-        let link = ThreeDSNavigation.link(for: url.absoluteString)
+    func policy(
+        for url: URL,
+        tapped: Bool = false,
+        fromMainFrame: Bool = true
+    ) -> WKNavigationActionPolicy {
+        let link = ThreeDSNavigation.link(for: url.absoluteString, ownSchemes: ownSchemes)
         if link == .load { return .allow }
-        if link == .openApp, isChallenge { openURL(url) }
+        // WHY: banks redirect to their app by script, so one untapped open is allowed; more would let a loop trap the shopper.
+        if link == .openApp, isChallenge, fromMainFrame, tapped || !openedWithoutTap {
+            if !tapped { openedWithoutTap = true }
+            openURL(url)
+        }
         return .cancel
     }
 
@@ -180,7 +191,15 @@ extension ThreeDSWebViewController: WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
         guard let url = navigationAction.request.url else { return .allow }
-        return policy(for: url)
+        return policy(
+            for: url,
+            tapped: navigationAction.navigationType == .linkActivated,
+            fromMainFrame: navigationAction.sourceFrame.isMainFrame
+        )
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        openedWithoutTap = false
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
