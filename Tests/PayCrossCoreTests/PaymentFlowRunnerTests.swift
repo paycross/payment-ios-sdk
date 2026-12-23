@@ -162,7 +162,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
     private func attempts(
         over transport: any HTTPTransport,
         ledger: PaymentLedger? = nil,
-        resendsUnansweredPay: Bool = false
+        idempotencyKey: String? = nil
     ) async -> (FlowOutcome, [FailedPaymentAttempt]) {
         let recorder = AttemptRecorder()
         let runner = makeRunner(
@@ -172,7 +172,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
             ledger: ledger,
             onFailedAttempt: { await recorder.record($0) }
         )
-        let outcome = await runner.run(sampleRequest, resendsUnansweredPay: resendsUnansweredPay)
+        let outcome = await runner.run(sampleRequest, idempotencyKey: idempotencyKey)
         return (outcome, await recorder.attempts)
     }
 
@@ -216,11 +216,35 @@ final class PaymentFlowRunnerTests: XCTestCase {
         let (_, first) = await attempts(over: offline)
         XCTAssertEqual(first, [FailedPaymentAttempt(transactionID: nil, recovery: .retry)])
 
-        let (_, resent) = await attempts(over: offline, resendsUnansweredPay: true)
+        let ledger = PaymentLedger()
+        ledger.update("s") { $0.unansweredKeys = ["k1"] }
+        let (_, resent) = await attempts(over: offline, ledger: ledger, idempotencyKey: "k1")
         XCTAssertEqual(resent, [])
 
         let (_, retried) = await attempts(over: RetryThenOfflineTransport())
         XCTAssertEqual(retried, [])
+    }
+
+    func testARefusalGivenBeforeTheKeyLookupKeepsAnUnansweredPayInDoubt() async {
+        for status in [401, 403, 429] {
+            let ledger = PaymentLedger()
+            _ = await attempts(
+                over: DroppingTransport(code: .timedOut), ledger: ledger, idempotencyKey: "k1"
+            )
+
+            let (_, reported) = await attempts(
+                over: ScriptedTransport(submit: [.init(status: status, json: "{}")]),
+                ledger: ledger,
+                idempotencyKey: "k1"
+            )
+
+            XCTAssertEqual(reported, [], "\(status)")
+            XCTAssertEqual(
+                ledger.doubt(for: "s").cancelResult(lastTransactionID: nil),
+                .pending(transactionID: nil, reason: .serverVerify),
+                "\(status)"
+            )
+        }
     }
 
     func testAnUnclearPayReportsNothing() async {

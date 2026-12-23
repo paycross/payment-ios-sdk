@@ -87,15 +87,12 @@ package actor PaymentFlowRunner {
 
     package func run(
         _ request: SubmitCardRequest,
-        idempotencyKey: String? = nil,
-        resendsUnansweredPay: Bool = false
+        idempotencyKey: String? = nil
     ) async -> FlowOutcome {
         if Task.isCancelled { return await stopped() }
         let key = idempotencyKey ?? client.newIdempotencyKey()
         // WHY: once the submit may have been received, the caller's cancel must not end the run; the work is detached.
-        return await runDetached {
-            await self.submitAndPoll(request, idempotencyKey: key, resendsUnansweredPay: resendsUnansweredPay)
-        }
+        return await runDetached { await self.submitAndPoll(request, idempotencyKey: key) }
     }
 
     private func runDetached(_ body: @escaping @Sendable () async -> FlowOutcome) async -> FlowOutcome {
@@ -121,12 +118,9 @@ package actor PaymentFlowRunner {
 
     private func submitAndPoll(
         _ request: SubmitCardRequest,
-        idempotencyKey: String,
-        resendsUnansweredPay: Bool
+        idempotencyKey: String
     ) async -> FlowOutcome {
-        switch await submitWithRetry(
-            request, idempotencyKey: idempotencyKey, resendsUnansweredPay: resendsUnansweredPay
-        ) {
+        switch await submitWithRetry(request, idempotencyKey: idempotencyKey) {
         case .failure(let message):
             return .reArmForm(message: message)
         case .cancelled:
@@ -148,8 +142,7 @@ package actor PaymentFlowRunner {
 
     private func submitWithRetry(
         _ request: SubmitCardRequest,
-        idempotencyKey: String,
-        resendsUnansweredPay: Bool
+        idempotencyKey: String
     ) async -> SubmitResult {
 
         let earlier = currentDoubt()
@@ -167,8 +160,6 @@ package actor PaymentFlowRunner {
                     // WHY: after a retry_after an earlier attempt of this Pay did leave, so only the first proves nothing was sent.
                     if attempt == 0 && !earlier.unansweredKeys.contains(idempotencyKey) {
                         settle(idempotencyKey)
-                    }
-                    if attempt == 0 && !resendsUnansweredPay {
                         await reportRefusedPay()
                     }
                     return .failure(messages.networkError)
@@ -177,8 +168,14 @@ package actor PaymentFlowRunner {
                 if case .transport = error {
                     return .failure(messages.networkError)
                 }
-                serverResponded = !keepsKey(error)
                 lastServerDiagnostic = error.serverMessage
+                let isResend = attempt > 0 || earlier.unansweredKeys.contains(idempotencyKey)
+                if isResend && answeredBeforeKeyLookup(error) {
+                    // WHY: a retry_after earlier in this run set it, and the key must still be resent.
+                    serverResponded = false
+                    return .failure(messages.submissionFailed)
+                }
+                serverResponded = !keepsKey(error)
                 if provesNothingStarted(error) {
                     settle(idempotencyKey)
                     await reportRefusedPay()
@@ -233,6 +230,13 @@ package actor PaymentFlowRunner {
         case .transport, .notFound, .decoding:
             return false
         }
+    }
+
+    // WHY: the server gives these before it looks the key up, so they say nothing about an earlier send of it.
+    private func answeredBeforeKeyLookup(_ error: PayCrossError) -> Bool {
+        if case .sessionExpired = error { return true }
+        guard case .http(let status, _) = error else { return false }
+        return status == 403 || status == 429
     }
 
     // WHY: a gateway's error is not the server's answer, and a 409 with retry_after is the same Pay still running.

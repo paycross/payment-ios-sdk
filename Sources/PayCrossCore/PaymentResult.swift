@@ -31,7 +31,7 @@ public enum PaymentResult: Sendable, Hashable {
 
 /// One payment attempt that failed. It is not the outcome of the payment.
 public struct FailedPaymentAttempt: Sendable, Hashable {
-    /// Nil when the server refused the Pay before a transaction id was known.
+    /// Nil when the Pay was refused, or could not leave the device, before a transaction id was known.
     public let transactionID: String?
     public let recovery: Recovery
 

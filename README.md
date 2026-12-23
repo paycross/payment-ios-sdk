@@ -38,6 +38,7 @@ case .cancelled(let transactionID): … // Dismissed. It may still complete. Che
 - `.pending` means the outcome is unknown. It also follows a Pay that got no answer, even if a later, different Pay is declined, and a 3-D Secure cancel whose status could not be read or is not final.
 - A 3-D Secure cancel while the bank still waits for the customer is `.cancelled`, and that payment may still complete.
 - A token already expired when the sheet opens gives `.pending`, with a `nil` id if none is known. Ask your server, then create a new session if nothing was paid.
+- A sheet reopened for the same session while the bank is still waiting shows the form, not the old challenge. Closing it without paying gives `.pending` with the transaction id.
 - Check your server on `.pending`, on `.cancelled` and after an app restart.
 
 ## Failed attempts
@@ -57,7 +58,8 @@ let result = await sheet.present(from: viewController)
 - Do not fulfil or cancel an order, create a new session, or present anything from it.
 - Set it before `present(from:)`.
 - Attempts are not delivered later if the app is killed.
-- An unanswered Pay is not reported.
+- A refused Pay, or one that could not leave the phone, has no transaction id. An unanswered Pay is not reported.
+- A reopened sheet can report the last failed attempt again, so deduplicate by transaction id.
 
 ## Apple Pay
 

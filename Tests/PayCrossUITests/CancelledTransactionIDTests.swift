@@ -1,5 +1,6 @@
 #if os(iOS)
 import XCTest
+import UIKit
 @testable import PayCross
 @testable import PayCrossCore
 
@@ -207,7 +208,15 @@ final class CancelledTransactionIDTests: XCTestCase {
         await scheduler.step()
     }
 
-    private func cancelADeclinedChallenge(ledger: PaymentLedger) async -> PaymentResult? {
+    @MainActor
+    private final class Attempts {
+        var all: [FailedPaymentAttempt] = []
+    }
+
+    private func cancelADeclinedChallenge(
+        ledger: PaymentLedger,
+        attempts: Attempts = Attempts()
+    ) async -> PaymentResult? {
         let declined = Data(#"{"transaction_id":"txn_live","status":"failed","recovery":"do_not_retry"}"#.utf8)
         let transport = StubTransport(replies: [
             .init(body: Data(#"{"success":true,"transaction_id":"txn_live"}"#.utf8)),
@@ -215,6 +224,7 @@ final class CancelledTransactionIDTests: XCTestCase {
             .init(body: declined)
         ])
         let model = makeModel(transport: transport, ledger: ledger)
+        model.onFailedAttempt = { attempts.all.append($0) }
         model.threeDSPresenter = HangingPresenter()
         let scheduler = SteppedScheduler()
         model.scheduler = scheduler
@@ -225,6 +235,113 @@ final class CancelledTransactionIDTests: XCTestCase {
         let outcome = await result(of: model) { model.cancelFromChallenge() }
         await scheduler.step()
         return outcome
+    }
+
+    func testCancellingADeclinedChallengeReportsTheAttemptOnceBeforeTheResult() async {
+        let attempts = Attempts()
+
+        _ = await cancelADeclinedChallenge(ledger: PaymentLedger(), attempts: attempts)
+
+        XCTAssertEqual(
+            attempts.all,
+            [FailedPaymentAttempt(transactionID: "txn_live", recovery: Recovery(apiValue: "do_not_retry"))]
+        )
+    }
+
+    func testADeclineReadByThePollAndTheCancelIsReportedOnce() async throws {
+        let declined = Data(#"{"transaction_id":"txn_live","status":"failed","recovery":"change_method"}"#.utf8)
+        let transport = StubTransport(replies: [
+            .init(body: Data(#"{"success":true,"transaction_id":"txn_live"}"#.utf8)),
+            .init(body: Data(#"{"transaction_id":"txn_live","status":"threeds_challenge","action":{"url":"about:blank","method":"GET"}}"#.utf8)),
+            .init(body: declined), .init(body: declined)
+        ])
+        let model = makeModel(transport: transport)
+        let attempts = Attempts()
+        model.onFailedAttempt = { attempts.all.append($0) }
+        model.threeDSPresenter = HangingPresenter()
+        let scheduler = SteppedScheduler()
+        model.scheduler = scheduler
+        typeACard(into: model)
+
+        model.pay()
+        let deadline = ContinuousClock().now + .seconds(5)
+        while ContinuousClock().now < deadline, model.isLoading {
+            await scheduler.step()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        _ = await result(of: model) { model.cancelFromChallenge() }
+
+        XCTAssertEqual(
+            attempts.all,
+            [FailedPaymentAttempt(transactionID: "txn_live", recovery: .changeMethod)]
+        )
+    }
+
+    private final class CapturingPresenter: UIViewController {
+        private(set) var host: PaymentHostController?
+
+        override var presentedViewController: UIViewController? { host }
+
+        override func present(
+            _ viewControllerToPresent: UIViewController,
+            animated flag: Bool,
+            completion: (() -> Void)? = nil
+        ) {
+            host = viewControllerToPresent as? PaymentHostController
+            completion?()
+        }
+
+        override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+            host = nil
+            completion?()
+        }
+    }
+
+    func testPresentingTheSheetHandsOnTheFailedAttemptClosure() async throws {
+        defer { SheetLanguage.reset() }
+        PayCrossAPI.configure(environment: .custom(baseURL: URL(string: "https://127.0.0.1:9")!))
+        let payload = #"{"sub":"sess_callback","merchant":"m1","customer":"c1","amount":2599,"currency":"EUR","exp":4000000000}"#
+        let token = [#"{"alg":"RS256","typ":"JWT"}"#, payload, "not-a-real-signature"]
+            .map {
+                Data($0.utf8).base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+            }
+            .joined(separator: ".")
+        let attempts = Attempts()
+        let sheet = PaymentSheet(sessionToken: token)
+        sheet.onFailedAttempt = { attempts.all.append($0) }
+        let presenter = CapturingPresenter()
+
+        let presenting = Task { @MainActor in await sheet.present(from: presenter) }
+        let deadline = ContinuousClock().now + .seconds(5)
+        while ContinuousClock().now < deadline, presenter.host == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let model = try XCTUnwrap(presenter.host).rootView.model
+        let attempt = FailedPaymentAttempt(transactionID: "txn_live", recovery: .retry)
+        model.onFailedAttempt?(attempt)
+        model.cancel()
+        _ = await presenting.value
+
+        XCTAssertEqual(attempts.all, [attempt])
+    }
+
+    func testAReopenedSheetWhoseStatusReadFailsIsPendingAtOnce() async {
+        defer { SheetLanguage.reset() }
+        let ledger = PaymentLedger()
+        ledger.update("sess_1") { $0.transactionID = "txn_known" }
+        let transport = StubTransport(replies: [
+            .init(body: openSession), .init(failure: URLError(.timedOut))
+        ])
+        let model = makeModel(transport: transport, isPreparing: true, ledger: ledger)
+
+        var loading: Task<Void, Never>?
+        let outcome = await result(of: model) { loading = Task { @MainActor in await model.load() } }
+        loading?.cancel()
+
+        XCTAssertEqual(outcome, .pending(transactionID: "txn_known", reason: .serverVerify))
     }
 
     func testCancellingADeclinedChallengeLeavesNothingInDoubt() async {

@@ -24,7 +24,7 @@ public final class PaymentSheet {
     private static var openSessions: Set<String> = []
     private let sessionToken: String
 
-    /// Called on the main actor for each payment attempt that fails while the sheet is open. It is not the outcome of the payment: the PaymentResult and your server's webhook decide. Do not fulfil or cancel an order, create a new session, or present anything from it. Set it before present(from:). Attempts are not delivered later if the app is killed.
+    /// Called on the main actor for each payment attempt that fails while the sheet is open. It is not the outcome of the payment: the PaymentResult and your server's webhook decide. Do not fulfil or cancel an order, create a new session, or present anything from it. Set it before present(from:). Attempts are not delivered later if the app is killed. A reopened sheet can report the last failed attempt again, so deduplicate by transaction id.
     public var onFailedAttempt: (@MainActor (FailedPaymentAttempt) -> Void)?
 
     /// Creates a sheet for a session token from your server. The session decides
@@ -35,6 +35,7 @@ public final class PaymentSheet {
 
     /// Presents the sheet and resolves when the payment reaches a terminal state
     /// or the shopper dismisses it.
+    /// A sheet reopened for the same session while the bank is still waiting shows the form, not the old challenge.
     /// While a sheet for the same session is open, a second call returns `.failed(transactionID: nil, recovery: .contactSupport)` at once and presents nothing.
     public func present(from presenter: UIViewController) async -> PaymentResult {
         guard let configuration = PayCrossAPI.configuration, configuration.environment.isUsable else {
@@ -323,13 +324,14 @@ final class PaymentSheetModel: ObservableObject {
                 || response?.status == SessionLifecycle.expired
             if transactionID == known, !isFinished {
                 let status = try? await makeClient().status(transactionID: transactionID)
+                let isWaiting = status?.status.hasPrefix("threeds_") == true
                 // WHY: resuming would reopen the challenge the shopper left, and no other card could be used.
-                if status?.status.hasPrefix("threeds_") == true {
+                if isWaiting, response != nil {
                     showForm(response?.data)
                     return
                 }
-                // WHY: with both reads failed, polling would hold the shopper for minutes with Cancel disabled.
-                if status == nil, response == nil {
+                // WHY: polling would hold the shopper for minutes with Cancel disabled, unless the payment is this sheet's own. Without the session there is no form to show over a waiting challenge.
+                if isWaiting || (status == nil && (response == nil || lastTransactionID == nil)) {
                     isPreparing = false
                     finish(.pending(transactionID: transactionID, reason: .serverVerify))
                     return
@@ -687,9 +689,7 @@ final class PaymentSheetModel: ObservableObject {
                 groups: activeFieldGroups, values: fieldValues
             ).nilIfEmpty
         )
-        let outcome = await runner.run(
-            request, idempotencyKey: idempotencyKey, resendsUnansweredPay: reusedKey != nil
-        )
+        let outcome = await runner.run(request, idempotencyKey: idempotencyKey)
         let responded = await runner.serverResponded
         keyedAttempt = responded ? nil : (key: idempotencyKey, card: card, fieldValues: fieldValues)
         return outcome
@@ -706,9 +706,7 @@ final class PaymentSheetModel: ObservableObject {
             ).nilIfEmpty
         )
         let key = unansweredWalletKey ?? makeClient().newIdempotencyKey()
-        let outcome = await runner.run(
-            request, idempotencyKey: key, resendsUnansweredPay: unansweredWalletKey != nil
-        )
+        let outcome = await runner.run(request, idempotencyKey: key)
         let responded = await runner.serverResponded
         unansweredWalletKey = responded ? nil : key
         return outcome
