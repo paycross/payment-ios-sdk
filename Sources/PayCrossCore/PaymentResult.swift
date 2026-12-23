@@ -25,7 +25,7 @@ public enum PaymentResult: Sendable, Hashable {
     case failed(transactionID: String?, recovery: Recovery)
     /// The outcome is unknown, and the payment may have succeeded. Reconcile against `transactionID` before charging again.
     case pending(transactionID: String?, reason: PendingReason)
-    /// The shopper dismissed the payment sheet. A payment cancelled mid-authorization may still complete.
+    /// The shopper dismissed the sheet and no payment was left in doubt.
     case cancelled(transactionID: String?)
 }
 
@@ -35,6 +35,6 @@ public enum PendingReason: String, Sendable, Hashable, CaseIterable {
     case pollTimeout = "poll_timeout"
     /// A result was produced but never reached the caller. Only the Flutter plugin produces this.
     case resultLost = "result_lost"
-    /// The server could not give a verdict on a failed transaction.
+    /// The outcome is unknown and must be verified before retrying.
     case serverVerify = "server_verify"
 }

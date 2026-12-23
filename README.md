@@ -28,10 +28,15 @@ switch await sheet.present(from: viewController) {
 case .succeeded(let transactionID, _, _, let savedCardToken): …
 case .failed(_, let recovery) where recovery.isRetryable: …
 case .failed: …
-case .pending(let transactionID, _): … // Outcome unknown. Reconcile server-side.
-case .cancelled(let transactionID): …
+case .pending(let transactionID, _): … // Outcome unknown. Check your server.
+case .cancelled(let transactionID): … // Dismissed, nothing left in doubt. Check your server.
 }
 ```
+
+## Results
+
+- `.pending` means the outcome is unknown. It also follows a Pay that got no answer, or a 3-D Secure cancel that left the payment unfinished.
+- Check your server on `.pending`, on `.cancelled` and after an app restart.
 
 ## Apple Pay
 

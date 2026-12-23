@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Cancel after a Pay that got no answer returns `.pending` with reason `server_verify`, not `.cancelled`.
+- A token that expires on the open form after a Pay that got no answer returns `.pending`, not a `restart` failure.
+- A 3-D Secure cancel returns `.pending` when the status read fails or the status is not final, unless the bank is still waiting for the customer.
+- A token already expired at open returns `.pending`, not a `restart` failure.
+
+### Fixed
+
+- Links from the 3-D Secure challenge to a bank app open that app and do not end the step.
+
 ## [0.9.1] - 2026-12-16
 
 ### Fixed
