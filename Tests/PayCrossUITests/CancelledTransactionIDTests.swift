@@ -19,7 +19,7 @@ final class CancelledTransactionIDTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func makeModel(transport: any HTTPTransport) -> PaymentSheetModel {
+    private func makeModel(transport: any HTTPTransport, isPreparing: Bool = false) -> PaymentSheetModel {
         PaymentSheetModel(
             sessionToken: "header.payload.signature",
             claims: SessionClaims(
@@ -36,7 +36,7 @@ final class CancelledTransactionIDTests: XCTestCase {
             walletAuthorizer: nil,
             deviceCanPay: { false },
             sessionData: nil,
-            isPreparing: false,
+            isPreparing: isPreparing,
             transport: transport
         )
     }
@@ -164,6 +164,56 @@ final class CancelledTransactionIDTests: XCTestCase {
             )
         )
         await scheduler.step()
+    }
+
+    func testCancellingAfterAnUnansweredPayIsPending() async throws {
+        let transport = StubTransport(replies: [.init(failure: URLError(.networkConnectionLost))])
+        let model = makeModel(transport: transport)
+        typeACard(into: model)
+
+        model.pay()
+        await transport.hasBeenAsked(for: 1)
+        let deadline = ContinuousClock().now + .seconds(5)
+        while ContinuousClock().now < deadline, model.isLoading {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let outcome = await result(of: model) { model.cancel() }
+
+        XCTAssertEqual(outcome, .pending(transactionID: nil, reason: .serverVerify))
+    }
+
+    func testCancellingAChallengeWithNoStatusIsPending() async {
+        let transport = StubTransport(replies: [
+            .init(body: Data(#"{"success":true,"transaction_id":"txn_live"}"#.utf8)),
+            .init(body: Data(#"{"transaction_id":"txn_live","status":"threeds_challenge","action":{"url":"about:blank","method":"GET"}}"#.utf8)),
+            .init(failure: URLError(.timedOut)), .init(failure: URLError(.timedOut))
+        ])
+        let model = makeModel(transport: transport)
+        model.threeDSPresenter = HangingPresenter()
+        let scheduler = SteppedScheduler()
+        model.scheduler = scheduler
+        typeACard(into: model)
+
+        model.pay()
+        await transport.hasBeenAsked(for: 2)
+        let outcome = await result(of: model) { model.cancelFromChallenge() }
+
+        XCTAssertEqual(outcome, .pending(transactionID: "txn_live", reason: .serverVerify))
+        await scheduler.step()
+    }
+
+    func testCancellingWhileACompletedSessionHasNoTransactionIsPending() async {
+        defer { SheetLanguage.reset() }
+        let completed = Data(#"{"session_id":"sess_1","status":"completed"}"#.utf8)
+        let transport = StubTransport(replies: [.init(body: completed), .init(body: completed)])
+        let model = makeModel(transport: transport, isPreparing: true)
+
+        let loading = Task { @MainActor in await model.load() }
+        await transport.hasBeenAsked(for: 2)
+        let outcome = await result(of: model) { model.cancel() }
+        loading.cancel()
+
+        XCTAssertEqual(outcome, .pending(transactionID: nil, reason: .serverVerify))
     }
 }
 #endif

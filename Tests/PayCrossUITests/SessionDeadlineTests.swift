@@ -6,7 +6,10 @@ import XCTest
 @MainActor
 final class SessionDeadlineTests: XCTestCase {
 
-    private func makeModel(expiresIn seconds: TimeInterval?) -> PaymentSheetModel {
+    private func makeModel(
+        expiresIn seconds: TimeInterval?,
+        ledger: PaymentLedger = PaymentLedger()
+    ) -> PaymentSheetModel {
         PaymentSheetModel(
             sessionToken: "header.payload.signature",
             claims: SessionClaims(
@@ -24,7 +27,8 @@ final class SessionDeadlineTests: XCTestCase {
             deviceCanPay: { false },
             sessionData: nil,
             isPreparing: false,
-            transport: StubTransport(status: 500)
+            transport: StubTransport(status: 500),
+            ledger: ledger
         )
     }
 
@@ -60,6 +64,16 @@ final class SessionDeadlineTests: XCTestCase {
             .failed(transactionID: nil, recovery: .restart),
             "the sheet must not sit on a live Pay button after the session has expired"
         )
+    }
+
+    func testAnExpiryAfterAnUnansweredPayIsPending() async {
+        let ledger = PaymentLedger()
+        ledger.update("sess_1") { $0.unansweredPay = true }
+        let model = makeModel(expiresIn: 0.3, ledger: ledger)
+
+        let result = await resultOfReArming(model, within: .seconds(5))
+
+        XCTAssertEqual(result, .pending(transactionID: nil, reason: .serverVerify))
     }
 
     func testAReArmedFormWithoutAnExpiryIsNotEnded() async {

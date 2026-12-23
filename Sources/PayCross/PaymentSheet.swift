@@ -47,7 +47,11 @@ public final class PaymentSheet {
         }
 
         if claims.isExpired() {
-            return .failed(transactionID: nil, recovery: .restart)
+            // WHY: an earlier run may have paid, and nothing tells the SDK that it did not.
+            return .pending(
+                transactionID: PaymentLedger.shared.doubt(for: claims.sessionID).transactionID,
+                reason: .serverVerify
+            )
         }
 
         guard Self.openSessions.insert(claims.sessionID).inserted else {
@@ -63,7 +67,8 @@ public final class PaymentSheet {
         let model = PaymentSheetModel(
             sessionToken: sessionToken,
             claims: claims,
-            configuration: configuration
+            configuration: configuration,
+            ledger: PaymentLedger.shared
         )
 
         let host = PaymentHostController(model: model)
@@ -210,6 +215,7 @@ final class PaymentSheetModel: ObservableObject {
     private let walletAuthorizer: (any WalletAuthorizing)?
 
     private let transport: any HTTPTransport
+    private let ledger: PaymentLedger
 
     private let deviceCanPay: @Sendable () -> Bool
 
@@ -223,8 +229,10 @@ final class PaymentSheetModel: ObservableObject {
         },
         sessionData: SessionData? = nil,
         isPreparing: Bool = true,
-        transport: any HTTPTransport = URLSessionTransport()
+        transport: any HTTPTransport = URLSessionTransport(),
+        ledger: PaymentLedger = PaymentLedger()
     ) {
+        self.ledger = ledger
         self.sessionToken = sessionToken
         self.claims = claims
         self.configuration = configuration
@@ -281,6 +289,9 @@ final class PaymentSheetModel: ObservableObject {
 
         let clock = ContinuousClock()
         let started = clock.now
+        if case .awaitTransaction = SessionResolver.resolve(response, claims: claims) {
+            ledger.update(claims.sessionID) { $0.unansweredPay = true }
+        }
         while case .awaitTransaction = SessionResolver.resolve(response, claims: claims),
               clock.now - started < FlowLimits.pollDeadline {
             do { try await clock.sleep(for: FlowLimits.pollInterval) } catch { return }
@@ -435,7 +446,7 @@ final class PaymentSheetModel: ObservableObject {
         guard !isLoading else { return }
         paymentTask?.cancel()
         paymentTask = nil
-        finish(.cancelled(transactionID: lastTransactionID))
+        finish(ledger.doubt(for: claims.sessionID).cancelResult(lastTransactionID: lastTransactionID))
     }
 
     // WHY: a challenge that never returns must not trap the shopper, so this skips the in-flight guard.
@@ -445,10 +456,12 @@ final class PaymentSheetModel: ObservableObject {
         Task { [self] in
             await threeDSPresenter?.dismiss()
             let status = try? await makeClient().status(transactionID: transactionID)
-            finish(
-                status.map { PaymentFlowReducer.resultAfterChallengeCancel($0, claims: claims) }
-                    ?? .cancelled(transactionID: transactionID)
-            )
+            let result = status.map { PaymentFlowReducer.resultAfterChallengeCancel($0, claims: claims) }
+                ?? .pending(transactionID: transactionID, reason: .serverVerify)
+            if case .failed = result {
+                ledger.update(claims.sessionID) { $0.transactionID = nil }
+            }
+            finish(result)
         }
     }
 
@@ -586,7 +599,7 @@ final class PaymentSheetModel: ObservableObject {
         sessionDeadlineTask = Task { [weak self] in
             try? await Task.sleep(for: remaining)
             guard !Task.isCancelled, let self else { return }
-            self.finish(SessionLifetime.expired)
+            self.finish(self.ledger.doubt(for: self.claims.sessionID).expiryResult)
         }
     }
 
@@ -600,7 +613,8 @@ final class PaymentSheetModel: ObservableObject {
             messages: flowMessages,
             onTransactionID: { [weak self] id in
                 await MainActor.run { self?.lastTransactionID = id }
-            }
+            },
+            ledger: ledger
         )
     }
 

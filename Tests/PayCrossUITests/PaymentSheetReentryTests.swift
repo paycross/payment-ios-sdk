@@ -94,6 +94,24 @@ final class PaymentSheetReentryTests: XCTestCase {
         }
     }
 
+    func testAnExpiredTokenIsPendingWithTheKnownTransaction() async throws {
+        let presenter = RecordingPresenter()
+        let session = "sess_expired_\(UUID().uuidString)"
+        let token = try makeToken([
+            "sub": session, "merchant": "merch_1", "customer": "cust_1",
+            "amount": 2599, "currency": "EUR", "exp": 1_000_000_000
+        ])
+
+        let unknown = await PaymentSheet(sessionToken: token).present(from: presenter)
+        PaymentLedger.shared.update(session) { $0.transactionID = "txn_earlier" }
+        defer { PaymentLedger.shared.update(session) { $0 = PaymentDoubt() } }
+        let known = await PaymentSheet(sessionToken: token).present(from: presenter)
+
+        XCTAssertEqual(unknown, .pending(transactionID: nil, reason: .serverVerify))
+        XCTAssertEqual(known, .pending(transactionID: "txn_earlier", reason: .serverVerify))
+        XCTAssertEqual(presenter.presentCount, 0)
+    }
+
     func testASecondSheetForAnOpenSessionIsRefused() async throws {
         let presenter = RecordingPresenter()
         let token = try sessionToken("sess_reentry")
