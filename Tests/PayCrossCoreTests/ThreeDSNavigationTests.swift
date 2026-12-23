@@ -67,6 +67,32 @@ final class ThreeDSNavigationTests: XCTestCase {
         )
     }
 
+    // MARK: - Links and load errors
+
+    func testOnlyWebPagesLoadInTheChallenge() {
+        let table: [(String, ThreeDSLink)] = [
+            ("https://acs.issuer-bank.com/challenge", .load),
+            ("about:blank", .load),
+            ("bankid:///", .openApp),
+            ("FILE:///x", .block),
+            ("javascript:1", .block),
+            ("content://x", .block),
+            ("intent://x", .block)
+        ]
+        for (url, expected) in table {
+            XCTAssertEqual(ThreeDSNavigation.link(for: url), expected, url)
+        }
+    }
+
+    func testABankLinksLoadErrorKeepsTheStep() {
+        XCTAssertFalse(ThreeDSNavigation.endsStep(failingURL: "bankid:///", domain: "NSURLErrorDomain", code: -1002))
+        XCTAssertFalse(ThreeDSNavigation.endsStep(failingURL: nil, domain: "WebKitErrorDomain", code: 102))
+        XCTAssertTrue(ThreeDSNavigation.endsStep(
+            failingURL: "https://acs.issuer-bank.com/challenge", domain: "NSURLErrorDomain", code: -1009
+        ))
+        XCTAssertTrue(ThreeDSNavigation.endsStep(failingURL: nil, domain: "NSURLErrorDomain", code: -1009))
+    }
+
     // MARK: - Form encoding
 
     func testProviderFieldNamesAreNormalised() {

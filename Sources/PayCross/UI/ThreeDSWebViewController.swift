@@ -15,6 +15,7 @@ final class ThreeDSWebViewController: UIViewController {
     private var hasFinished = false
     private var webView: WKWebView!
     let cover = UIView()
+    var openURL: (URL) -> Void = { UIApplication.shared.open($0) }
 
     var isChallenge: Bool { onCancel != nil }
 
@@ -155,9 +156,32 @@ final class ThreeDSWebViewController: UIViewController {
         hasFinished = true
         onFinish(outcome)
     }
+
+    func policy(for url: URL) -> WKNavigationActionPolicy {
+        let link = ThreeDSNavigation.link(for: url.absoluteString)
+        if link == .load { return .allow }
+        if link == .openApp, isChallenge { openURL(url) }
+        return .cancel
+    }
+
+    private func fail(with error: any Error) {
+        let error = error as NSError
+        let failingURL = error.userInfo[NSURLErrorFailingURLStringErrorKey] as? String
+        if ThreeDSNavigation.endsStep(failingURL: failingURL, domain: error.domain, code: error.code) {
+            finish(.failed)
+        }
+    }
 }
 
 extension ThreeDSWebViewController: WKNavigationDelegate {
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url else { return .allow }
+        return policy(for: url)
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let url = webView.url?.absoluteString else { return }
@@ -171,7 +195,7 @@ extension ThreeDSWebViewController: WKNavigationDelegate {
         didFail navigation: WKNavigation!,
         withError error: any Error
     ) {
-        finish(.failed)
+        fail(with: error)
     }
 
     func webView(
@@ -179,7 +203,7 @@ extension ThreeDSWebViewController: WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: any Error
     ) {
-        finish(.failed)
+        fail(with: error)
     }
 
     // Default handling keeps ATS and system trust evaluation in charge, so an invalid

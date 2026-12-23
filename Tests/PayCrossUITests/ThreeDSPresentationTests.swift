@@ -236,6 +236,36 @@ final class ThreeDSPresentationTests: XCTestCase {
         }
     }
 
+    // MARK: - Bank app links
+
+    func testABankLinkOpensTheAppAndLeavesTheChallengeRunning() throws {
+        let bank = try XCTUnwrap(URL(string: "bankid:///"))
+        let action = ThreeDSAction(url: "about:blank", method: "GET")
+        var outcomes: [ThreeDSOutcome] = []
+        var opened: [URL] = []
+
+        let challenge = ThreeDSWebViewController(action: action, onCancel: {}) { outcomes.append($0) }
+        challenge.openURL = { opened.append($0) }
+        let fingerprint = ThreeDSWebViewController(action: action) { _ in }
+        fingerprint.openURL = { opened.append($0) }
+
+        XCTAssertEqual(fingerprint.policy(for: bank), .cancel)
+        XCTAssertEqual(opened, [], "the hidden fingerprint step must not leave the app")
+        XCTAssertEqual(challenge.policy(for: bank), .cancel)
+        XCTAssertEqual(opened, [bank])
+
+        challenge.webView(
+            WKWebView(),
+            didFailProvisionalNavigation: nil,
+            withError: NSError(
+                domain: NSURLErrorDomain,
+                code: NSURLErrorUnsupportedURL,
+                userInfo: [NSURLErrorFailingURLStringErrorKey: bank.absoluteString]
+            )
+        )
+        XCTAssertEqual(outcomes, [])
+    }
+
     // MARK: - The keypad the card form left behind
 
     func testPresentingAChallengePutsTheFormsKeypadAway() async throws {

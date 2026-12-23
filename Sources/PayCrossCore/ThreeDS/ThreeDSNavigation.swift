@@ -1,6 +1,25 @@
 import Foundation
 
+package enum ThreeDSLink: Sendable, Equatable { case load, openApp, block }
+
 package enum ThreeDSNavigation {
+    package static func link(for url: String) -> ThreeDSLink {
+        switch URLComponents(string: url)?.scheme?.lowercased() {
+        case nil, "http", "https", "about", "data", "blob":
+            return .load
+        case "file", "content", "javascript", "intent":
+            return .block
+        default:
+            return .openApp
+        }
+    }
+
+    package static func endsStep(failingURL: String?, domain: String, code: Int) -> Bool {
+        if let failingURL, link(for: failingURL) != .load { return false }
+        // WHY: WebKit reports 102 for a load interrupted by our own cancel of a navigation.
+        return !(domain == "WebKitErrorDomain" && code == 102)
+    }
+
     package static let returnHostSuffixes = ["pay-cross.com", "test-pay-cross.com"]
 
     // EMV 3DS requires exact form field names, but some providers send variants such as `cReq`.
