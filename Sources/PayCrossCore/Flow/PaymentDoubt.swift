@@ -1,13 +1,18 @@
 import Foundation
 
 package struct PaymentDoubt: Sendable, Equatable {
-    package var unansweredPay: Bool
+    // WHY: stands for an unproven Pay whose Idempotency-Key is not known, so no resend can settle it.
+    package static let unkeyed = ""
+
+    package var unansweredKeys: Set<String>
     package var transactionID: String?
 
-    package init(unansweredPay: Bool = false, transactionID: String? = nil) {
-        self.unansweredPay = unansweredPay
+    package init(unansweredKeys: Set<String> = [], transactionID: String? = nil) {
+        self.unansweredKeys = unansweredKeys
         self.transactionID = transactionID
     }
+
+    package var unansweredPay: Bool { !unansweredKeys.isEmpty }
 
     package var mayHavePaid: Bool { unansweredPay || transactionID != nil }
 

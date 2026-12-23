@@ -1,9 +1,37 @@
 #if os(iOS)
 import XCTest
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import WebKit
 @testable import PayCross
 @testable import PayCrossCore
+
+private final class StubFrame: WKFrameInfo {
+    var isMain = true
+    override var isMainFrame: Bool { isMain }
+}
+
+private final class StubNavigationAction: WKNavigationAction {
+    // HACK: releasing a WebKit object built with init() crashes in WebKit's dealloc, so none is released.
+    private static var kept: [NSObject] = []
+
+    private let url: URL
+    private let source = StubFrame()
+    private let target = StubFrame()
+
+    init(url: URL, sourceIsMain: Bool, targetIsMain: Bool) {
+        self.url = url
+        source.isMain = sourceIsMain
+        target.isMain = targetIsMain
+        super.init()
+        Self.kept += [self, source, target]
+    }
+
+    override var request: URLRequest { URLRequest(url: url) }
+    override var navigationType: WKNavigationType { .linkActivated }
+    override var sourceFrame: WKFrameInfo { source }
+    override var targetFrame: WKFrameInfo? { target }
+}
 
 @MainActor
 final class ThreeDSPresentationTests: XCTestCase {
@@ -249,9 +277,9 @@ final class ThreeDSPresentationTests: XCTestCase {
         let fingerprint = ThreeDSWebViewController(action: action) { _ in }
         fingerprint.openURL = { opened.append($0) }
 
-        XCTAssertEqual(fingerprint.policy(for: bank), .cancel)
+        XCTAssertEqual(fingerprint.policy(for: bank, tapped: false, fromMainFrame: true), .cancel)
         XCTAssertEqual(opened, [], "the hidden fingerprint step must not leave the app")
-        XCTAssertEqual(challenge.policy(for: bank), .cancel)
+        XCTAssertEqual(challenge.policy(for: bank, tapped: false, fromMainFrame: true), .cancel)
         XCTAssertEqual(opened, [bank])
 
         challenge.webView(
@@ -277,7 +305,7 @@ final class ThreeDSPresentationTests: XCTestCase {
         ))
     }
 
-    func testAPageOpensOneLinkWithoutATapAndNoneFromAFrame() throws {
+    func testAChallengeOpensOneLinkWithoutATapAndNoneFromAFrame() throws {
         let bank = try XCTUnwrap(URL(string: "bankid:///"))
         var opened = 0
         let challenge = ThreeDSWebViewController(
@@ -285,32 +313,108 @@ final class ThreeDSPresentationTests: XCTestCase {
         ) { _ in }
         challenge.openURL = { _ in opened += 1 }
 
-        _ = challenge.policy(for: bank, fromMainFrame: false)
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: false)
         _ = challenge.policy(for: bank, tapped: true, fromMainFrame: false)
         XCTAssertEqual(opened, 0, "a frame must not leave the app")
 
-        _ = challenge.policy(for: bank)
-        _ = challenge.policy(for: bank)
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: true)
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: true)
         XCTAssertEqual(opened, 1)
 
-        _ = challenge.policy(for: bank, tapped: true)
+        _ = challenge.policy(for: bank, tapped: true, fromMainFrame: true)
         XCTAssertEqual(opened, 2)
 
-        challenge.webView(WKWebView(), didCommit: nil)
-        _ = challenge.policy(for: bank)
-        XCTAssertEqual(opened, 3)
+        (challenge as any WKNavigationDelegate).webView?(WKWebView(), didCommit: nil)
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: true)
+        XCTAssertEqual(opened, 2, "a reload must not allow another untapped open")
+    }
+
+    func testATouchInTheLastSecondCountsAsATap() throws {
+        let bank = try XCTUnwrap(URL(string: "bankid:///"))
+        var opened = 0
+        var now: TimeInterval = 100
+        let challenge = ThreeDSWebViewController(
+            action: ThreeDSAction(url: "about:blank", method: "GET"), onCancel: {}
+        ) { _ in }
+        challenge.openURL = { _ in opened += 1 }
+        challenge.uptime = { now }
+        challenge.loadViewIfNeeded()
+        let webView = try XCTUnwrap(challenge.view.subviews.compactMap { $0 as? WKWebView }.first)
+        let touches = try XCTUnwrap(
+            webView.gestureRecognizers?.compactMap { $0 as? WebTouchRecognizer }.first
+        )
+        XCTAssertFalse(touches.cancelsTouchesInView, "the page must still get the touch")
+
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: true)
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: true)
+        XCTAssertEqual(opened, 1)
+
+        touches.touchesBegan([], with: UIEvent())
+        now += 0.5
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: true)
+        XCTAssertEqual(opened, 2)
+
+        now += 1
+        _ = challenge.policy(for: bank, tapped: false, fromMainFrame: true)
+        XCTAssertEqual(opened, 2)
+    }
+
+    func testTheDelegateRefusesALinkFromOrIntoASubframe() async throws {
+        let bank = try XCTUnwrap(URL(string: "bankid:///"))
+        var opened = 0
+        let challenge = ThreeDSWebViewController(
+            action: ThreeDSAction(url: "about:blank", method: "GET"), onCancel: {}
+        ) { _ in }
+        challenge.openURL = { _ in opened += 1 }
+
+        for (source, target) in [(false, true), (true, false)] {
+            let action = StubNavigationAction(url: bank, sourceIsMain: source, targetIsMain: target)
+            _ = await challenge.webView(WKWebView(), decidePolicyFor: action)
+        }
+        XCTAssertEqual(opened, 0)
+
+        let link = StubNavigationAction(url: bank, sourceIsMain: true, targetIsMain: true)
+        _ = await challenge.webView(WKWebView(), decidePolicyFor: link)
+        _ = await challenge.webView(WKWebView(), decidePolicyFor: link)
+        XCTAssertEqual(opened, 2, "an activated link opens every time")
+    }
+
+    func testTheSchemesTheHostAppDeclaresAreItsOwn() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("host-\(UUID().uuidString).bundle")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let info: [String: Any] = ["CFBundleURLTypes": [["CFBundleURLSchemes": ["MerchantApp"]]]]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: folder.appendingPathComponent("Info.plist"))
+
+        let challenge = ThreeDSWebViewController(
+            action: ThreeDSAction(url: "about:blank", method: "GET"),
+            onCancel: {},
+            hostBundle: try XCTUnwrap(Bundle(url: folder))
+        ) { _ in }
+
+        XCTAssertEqual(challenge.ownSchemes, ["merchantapp"])
     }
 
     func testTheHostAppsOwnSchemeIsNotOpened() throws {
         let own = try XCTUnwrap(URL(string: "merchantapp://paid?ok=1"))
         var opened: [URL] = []
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("host-\(UUID().uuidString).bundle")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let info: [String: Any] = ["CFBundleURLTypes": [["CFBundleURLSchemes": ["merchantapp"]]]]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: folder.appendingPathComponent("Info.plist"))
         let challenge = ThreeDSWebViewController(
-            action: ThreeDSAction(url: "about:blank", method: "GET"), onCancel: {}
+            action: ThreeDSAction(url: "about:blank", method: "GET"),
+            onCancel: {},
+            hostBundle: try XCTUnwrap(Bundle(url: folder))
         ) { _ in }
         challenge.openURL = { opened.append($0) }
-        challenge.ownSchemes = ["merchantapp"]
 
-        XCTAssertEqual(challenge.policy(for: own, tapped: true), .cancel)
+        XCTAssertEqual(challenge.policy(for: own, tapped: true, fromMainFrame: true), .cancel)
         XCTAssertEqual(opened, [])
     }
 

@@ -90,6 +90,25 @@ final class SessionResolutionTests: XCTestCase {
         )
     }
 
+    func testAFinishedSessionNamesItsTransactionOverARememberedOne() {
+        XCTAssertEqual(
+            SessionResolver.resolve(
+                session(status: "completed", latest: "txn_server"),
+                claims: claims,
+                localTransactionID: "txn_local"
+            ),
+            .resume(transactionID: "txn_server")
+        )
+        XCTAssertEqual(
+            SessionResolver.resolve(
+                session(status: "expired", latest: "txn_server"),
+                claims: claims,
+                localTransactionID: "txn_local"
+            ),
+            .finish(.failed(transactionID: "txn_server", recovery: .restart))
+        )
+    }
+
     func testBlankLatestTransactionIsTreatedAsAbsent() {
         XCTAssertEqual(
             SessionResolver.resolve(session(status: "open", latest: ""), claims: claims),

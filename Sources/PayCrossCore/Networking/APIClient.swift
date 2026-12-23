@@ -11,7 +11,6 @@ package protocol HTTPTransport: Sendable {
 package enum PayCrossError: Error, Sendable, Equatable {
     case notConfigured
     case transport(String)
-    // The request never left the device.
     case notSent(String)
     case http(status: Int, body: String?)
     case sessionExpired

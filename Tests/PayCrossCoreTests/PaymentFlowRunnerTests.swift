@@ -703,7 +703,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
 
     func testAFinalDeclineAfterAnUnansweredPayIsPending() async {
         let ledger = PaymentLedger()
-        ledger.update("s") { $0.unansweredPay = true }
+        ledger.update("s") { $0.unansweredKeys = ["earlier"] }
         let runner = makeRunner(
             transport: ScriptedTransport(
                 submit: [.init(json: #"{"success":true,"transaction_id":"t2"}"#)],
@@ -721,7 +721,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
 
     func testOnlyASuccessEndsAnUnansweredPay() async {
         let ledger = PaymentLedger()
-        ledger.update("s") { $0.unansweredPay = true }
+        ledger.update("s") { $0.unansweredKeys = ["earlier"] }
 
         let result = await doubt(
             after: [.init(json: #"{"success":true,"transaction_id":"t2"}"#)],
@@ -744,7 +744,8 @@ final class PaymentFlowRunnerTests: XCTestCase {
             status: [.init(json: #"{"transaction_id":"t1","status":"failed","recovery":"change_method"}"#)],
             ledger: ledger
         )
-        XCTAssertEqual(declined, PaymentDoubt(unansweredPay: true))
+        XCTAssertTrue(declined.unansweredPay)
+        XCTAssertNil(declined.transactionID)
     }
 
     func testAnAcceptedPayKeepsAnEarlierTransactionInDoubt() async {
@@ -757,7 +758,75 @@ final class PaymentFlowRunnerTests: XCTestCase {
             ledger: ledger
         )
 
-        XCTAssertEqual(result, PaymentDoubt(unansweredPay: true))
+        XCTAssertTrue(result.unansweredPay)
+        XCTAssertNil(result.transactionID)
+    }
+
+    private func resend(
+        _ key: String,
+        after firstKey: String = "k1",
+        submit: ScriptedTransport.Reply,
+        status: [ScriptedTransport.Reply] = []
+    ) async -> (FlowOutcome, PaymentDoubt) {
+        let ledger = PaymentLedger()
+        let lost = makeRunner(
+            transport: ScriptedTransport(submit: [.init(status: 500, json: "{}")]),
+            scheduler: VirtualScheduler(),
+            presenter: RecordingPresenter(),
+            ledger: ledger
+        )
+        _ = await lost.run(sampleRequest, idempotencyKey: firstKey)
+        let runner = makeRunner(
+            transport: ScriptedTransport(submit: [submit], status: status),
+            scheduler: VirtualScheduler(),
+            presenter: RecordingPresenter(),
+            ledger: ledger
+        )
+        let outcome = await runner.run(sampleRequest, idempotencyKey: key)
+        return (outcome, ledger.doubt(for: "s"))
+    }
+
+    func testTheSameRequestResentAndDeclinedSettlesThePay() async {
+        let accepted = ScriptedTransport.Reply(json: #"{"success":true,"transaction_id":"t1"}"#)
+        let final = ScriptedTransport.Reply(json: #"{"transaction_id":"t1","status":"failed","recovery":"do_not_retry"}"#)
+        let retryable = ScriptedTransport.Reply(json: #"{"transaction_id":"t1","status":"failed","recovery":"change_method"}"#)
+
+        let (declined, _) = await resend("k1", submit: accepted, status: [final])
+        XCTAssertEqual(
+            declined,
+            .finished(.failed(transactionID: "t1", recovery: Recovery(apiValue: "do_not_retry")))
+        )
+
+        let (_, retried) = await resend("k1", submit: accepted, status: [retryable])
+        XCTAssertEqual(
+            retried.cancelResult(lastTransactionID: "t1"), .cancelled(transactionID: "t1")
+        )
+
+        let (_, refused) = await resend("k1", submit: .init(json: #"{"success":false}"#))
+        XCTAssertEqual(refused, PaymentDoubt())
+
+        let (other, _) = await resend("k2", submit: accepted, status: [final])
+        XCTAssertEqual(other, .finished(.pending(transactionID: nil, reason: .serverVerify)))
+    }
+
+    func testAGatewayErrorOrAStillRunningPayKeepsTheKey() async {
+        let table: [(Int, String, Bool)] = [
+            (502, "{}", false),
+            (504, "{}", false),
+            (409, #"{"success":false,"retry_after":2}"#, false),
+            (409, #"{"success":false,"error":"already used"}"#, true),
+            (500, "{}", true)
+        ]
+        for (status, json, responded) in table {
+            let runner = makeRunner(
+                transport: ScriptedTransport(submit: [.init(status: status, json: json)]),
+                scheduler: VirtualScheduler(),
+                presenter: RecordingPresenter()
+            )
+            _ = await runner.run(sampleRequest)
+            let actual = await runner.serverResponded
+            XCTAssertEqual(actual, responded, "\(status) \(json)")
+        }
     }
 
     func testTheDoubtFollowsTheTransactionsVerdict() async {

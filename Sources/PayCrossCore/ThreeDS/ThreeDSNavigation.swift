@@ -25,7 +25,6 @@ package enum ThreeDSNavigation {
         return scheme.lowercased()
     }
 
-    /// The URL schemes an Info.plist registers, lowercased.
     package static func declaredSchemes(in info: [String: Any]?) -> Set<String> {
         let types = info?["CFBundleURLTypes"] as? [[String: Any]] ?? []
         return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })

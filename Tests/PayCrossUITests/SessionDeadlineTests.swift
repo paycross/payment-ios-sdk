@@ -68,7 +68,7 @@ final class SessionDeadlineTests: XCTestCase {
 
     func testAnExpiryAfterAnUnansweredPayIsPending() async {
         let ledger = PaymentLedger()
-        ledger.update("sess_1") { $0.unansweredPay = true }
+        ledger.update("sess_1") { $0.unansweredKeys = ["earlier"] }
         let model = makeModel(expiresIn: 0.3, ledger: ledger)
 
         let result = await resultOfReArming(model, within: .seconds(5))

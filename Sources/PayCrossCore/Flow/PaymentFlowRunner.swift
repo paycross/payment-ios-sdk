@@ -137,7 +137,7 @@ package actor PaymentFlowRunner {
         for attempt in 0..<FlowLimits.maxSubmitAttempts {
             if Task.isCancelled { return .cancelled }
 
-            record { $0.unansweredPay = true }
+            record { $0.unansweredKeys.insert(idempotencyKey) }
             let response: SubmitCardResponse
             do {
                 response = try await client.submitCard(request, idempotencyKey: idempotencyKey)
@@ -145,8 +145,8 @@ package actor PaymentFlowRunner {
             } catch let error as PayCrossError {
                 if case .notSent = error {
                     // WHY: after a retry_after an earlier attempt of this Pay did leave, so only the first proves nothing was sent.
-                    if attempt == 0 {
-                        record { $0.unansweredPay = earlier.unansweredPay }
+                    if attempt == 0 && !earlier.unansweredKeys.contains(idempotencyKey) {
+                        settle(idempotencyKey)
                     }
                     return .failure(messages.networkError)
                 }
@@ -154,10 +154,10 @@ package actor PaymentFlowRunner {
                 if case .transport = error {
                     return .failure(messages.networkError)
                 }
-                serverResponded = true
+                serverResponded = !keepsKey(error)
                 lastServerDiagnostic = error.serverMessage
                 if provesNothingStarted(error) {
-                    record { $0.unansweredPay = earlier.unansweredPay }
+                    settle(idempotencyKey)
                 }
                 return .failure(messages.submissionFailed)
             } catch {
@@ -166,8 +166,11 @@ package actor PaymentFlowRunner {
 
             if response.success == true, let transactionID = response.transactionID {
                 record {
+                    $0.unansweredKeys.remove(idempotencyKey)
                     // WHY: accepting this Pay proves nothing about an earlier one, and its id is replaced here.
-                    $0.unansweredPay = earlier.mayHavePaid
+                    if let replaced = earlier.transactionID, replaced != transactionID {
+                        $0.unansweredKeys.insert(PaymentDoubt.unkeyed)
+                    }
                     $0.transactionID = transactionID
                 }
                 return .success(transactionID)
@@ -175,7 +178,7 @@ package actor PaymentFlowRunner {
 
             guard let retryAfter = response.retryAfter else {
                 if response.success != true {
-                    record { $0.unansweredPay = earlier.unansweredPay }
+                    settle(idempotencyKey)
                 }
                 return .failure(response.error ?? messages.submissionFailed)
             }
@@ -203,7 +206,20 @@ package actor PaymentFlowRunner {
         }
     }
 
+    // WHY: a gateway's error is not the server's answer, and a 409 with retry_after is the same Pay still running.
+    private func keepsKey(_ error: PayCrossError) -> Bool {
+        guard case .http(let status, let body) = error else { return false }
+        if status == 502 || status == 504 { return true }
+        guard status == 409, let body else { return false }
+        let response = try? JSONDecoder().decode(SubmitCardResponse.self, from: Data(body.utf8))
+        return response?.retryAfter != nil
+    }
+
     // MARK: - Doubt
+
+    private func settle(_ idempotencyKey: String) {
+        record { $0.unansweredKeys.remove(idempotencyKey) }
+    }
 
     private func currentDoubt() -> PaymentDoubt {
         guard let ledger, let sessionID = state.claims?.sessionID else { return PaymentDoubt() }
@@ -240,7 +256,7 @@ package actor PaymentFlowRunner {
                     messages: messages
                 )
                 if case .succeeded = state.result {
-                    record { $0.unansweredPay = false }
+                    record { $0.unansweredKeys = [] }
                 }
                 if let outcome = await apply(effects) {
                     guard case .finished(let result) = outcome else { return outcome }

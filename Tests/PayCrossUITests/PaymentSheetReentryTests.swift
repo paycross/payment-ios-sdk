@@ -116,7 +116,7 @@ final class PaymentSheetReentryTests: XCTestCase {
         let presenter = RecordingPresenter()
         let session = "sess_doubt_\(UUID().uuidString)"
         let token = try sessionToken(session)
-        PaymentLedger.shared.update(session) { $0.unansweredPay = true }
+        PaymentLedger.shared.update(session) { $0.unansweredKeys = ["earlier"] }
         defer { PaymentLedger.shared.update(session) { $0 = PaymentDoubt() } }
         Task { @MainActor in
             let result = await PaymentSheet(sessionToken: token).present(from: presenter)

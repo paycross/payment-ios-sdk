@@ -13,9 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A token that expires on the open form after a Pay that got no answer returns `.pending`, not a `restart` failure.
 - A 3-D Secure cancel returns `.pending` when the status read fails or the status is not final, unless the bank is still waiting for the customer.
 - A token already expired at open returns `.pending`, not a `restart` failure.
-- After a Pay that got no answer, a later final decline or cancel returns `.pending` until a payment succeeds.
+- After a Pay that got no answer, a later final decline or cancel returns `.pending` until a payment succeeds or that Pay's own outcome is known.
 - A Pay that could not leave the device (offline, or the host not found or unreachable) leaves nothing in doubt.
-- The 3-D Secure challenge does not open `sms`, `tel`, `facetime`, `mailto`, App Store or the host app's own links, and opens at most one link per page without a tap.
+- The 3-D Secure challenge does not open `sms`, `tel`, `facetime`, `mailto`, App Store or the host app's own links, and opens at most one link per challenge without a tap.
 
 ### Fixed
 

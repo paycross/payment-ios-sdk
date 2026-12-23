@@ -241,7 +241,7 @@ final class CancelledTransactionIDTests: XCTestCase {
 
     func testCancellingADeclinedChallengeAfterAnUnansweredPayIsPending() async {
         let ledger = PaymentLedger()
-        ledger.update("sess_1") { $0.unansweredPay = true }
+        ledger.update("sess_1") { $0.unansweredKeys = ["earlier"] }
 
         let outcome = await cancelADeclinedChallenge(ledger: ledger)
 
@@ -252,9 +252,9 @@ final class CancelledTransactionIDTests: XCTestCase {
         defer { SheetLanguage.reset() }
         let ledger = PaymentLedger()
         ledger.update("sess_1") { $0.transactionID = "txn_known" }
+        let success = Data(#"{"transaction_id":"txn_known","status":"success","amount":2599,"currency":"EUR"}"#.utf8)
         let transport = StubTransport(replies: [
-            .init(failure: URLError(.timedOut)),
-            .init(body: Data(#"{"transaction_id":"txn_known","status":"success","amount":2599,"currency":"EUR"}"#.utf8))
+            .init(failure: URLError(.timedOut)), .init(body: success), .init(body: success)
         ])
         let model = makeModel(transport: transport, isPreparing: true, ledger: ledger)
 
@@ -269,6 +269,95 @@ final class CancelledTransactionIDTests: XCTestCase {
                 amount: Amount(minorUnits: 2599, currencyCode: "EUR"), savedCardToken: nil
             )
         )
+    }
+
+    func testTheSameCardResentAfterAGatewayErrorKeepsItsKeyAndCanFail() async throws {
+        let transport = StubTransport(replies: [
+            .init(status: 502),
+            .init(body: Data(#"{"success":true,"transaction_id":"txn_live"}"#.utf8)),
+            .init(body: Data(#"{"transaction_id":"txn_live","status":"failed","recovery":"do_not_retry"}"#.utf8))
+        ])
+        let model = makeModel(transport: transport)
+        typeACard(into: model)
+
+        model.pay()
+        await transport.hasBeenAsked(for: 1)
+        let deadline = ContinuousClock().now + .seconds(5)
+        while ContinuousClock().now < deadline, model.isLoading {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        typeACard(into: model)
+        let outcome = await result(of: model) { model.pay() }
+
+        let keys = await transport.sent.prefix(2).map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(keys.first, keys.last)
+        XCTAssertEqual(
+            outcome,
+            .failed(transactionID: "txn_live", recovery: Recovery(apiValue: "do_not_retry"))
+        )
+    }
+
+    private let openSession = Data(#"{"session_id":"sess_1","status":"open"}"#.utf8)
+
+    func testAReopenedSheetShowsTheFormOverAWaitingChallenge() async throws {
+        defer { SheetLanguage.reset() }
+        let ledger = PaymentLedger()
+        ledger.update("sess_1") { $0.transactionID = "txn_known" }
+        let waiting = Data(#"{"transaction_id":"txn_known","status":"threeds_challenge","action":{"url":"about:blank","method":"GET"}}"#.utf8)
+        let transport = StubTransport(replies: [.init(body: openSession), .init(body: waiting)])
+        let model = makeModel(transport: transport, isPreparing: true, ledger: ledger)
+
+        let loading = Task { @MainActor in await model.load() }
+        await transport.hasBeenAsked(for: 2)
+        let deadline = ContinuousClock().now + .seconds(5)
+        while ContinuousClock().now < deadline, model.isPreparing {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(model.isLoading, "the form must be usable")
+        let outcome = await result(of: model) { model.cancel() }
+        loading.cancel()
+
+        XCTAssertEqual(outcome, .pending(transactionID: "txn_known", reason: .serverVerify))
+    }
+
+    func testAReopenedSheetStillResumesAProcessingTransaction() async {
+        defer { SheetLanguage.reset() }
+        let ledger = PaymentLedger()
+        ledger.update("sess_1") { $0.transactionID = "txn_known" }
+        let processing = Data(#"{"transaction_id":"txn_known","status":"processing"}"#.utf8)
+        let success = Data(#"{"transaction_id":"txn_known","status":"success","amount":2599,"currency":"EUR"}"#.utf8)
+        let transport = StubTransport(replies: [
+            .init(body: openSession), .init(body: processing), .init(body: success)
+        ])
+        let model = makeModel(transport: transport, isPreparing: true, ledger: ledger)
+
+        var loading: Task<Void, Never>?
+        let outcome = await result(of: model) { loading = Task { @MainActor in await model.load() } }
+        loading?.cancel()
+
+        XCTAssertEqual(
+            outcome,
+            .succeeded(
+                transactionID: "txn_known", status: "success",
+                amount: Amount(minorUnits: 2599, currencyCode: "EUR"), savedCardToken: nil
+            )
+        )
+    }
+
+    func testAReopenedSheetThatCanReadNothingIsPendingAtOnce() async {
+        defer { SheetLanguage.reset() }
+        let ledger = PaymentLedger()
+        ledger.update("sess_1") { $0.transactionID = "txn_known" }
+        let transport = StubTransport(replies: [
+            .init(failure: URLError(.timedOut)), .init(failure: URLError(.timedOut))
+        ])
+        let model = makeModel(transport: transport, isPreparing: true, ledger: ledger)
+
+        var loading: Task<Void, Never>?
+        let outcome = await result(of: model) { loading = Task { @MainActor in await model.load() } }
+        loading?.cancel()
+
+        XCTAssertEqual(outcome, .pending(transactionID: "txn_known", reason: .serverVerify))
     }
 
     func testCancellingWhileACompletedSessionHasNoTransactionIsPending() async {

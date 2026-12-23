@@ -295,7 +295,7 @@ final class PaymentSheetModel: ObservableObject {
             SessionResolver.resolve(response, claims: claims, localTransactionID: known)
         }
         if case .awaitTransaction = resolution() {
-            ledger.update(claims.sessionID) { $0.unansweredPay = true }
+            ledger.update(claims.sessionID) { $0.unansweredKeys.insert(PaymentDoubt.unkeyed) }
         }
         while case .awaitTransaction = resolution(),
               clock.now - started < FlowLimits.pollDeadline {
@@ -312,6 +312,23 @@ final class PaymentSheetModel: ObservableObject {
             finish(result)
 
         case .resume(let transactionID):
+            let isFinished = response?.status == SessionLifecycle.completed
+                || response?.status == SessionLifecycle.expired
+            if transactionID == known, !isFinished {
+                let status = try? await makeClient().status(transactionID: transactionID)
+                // WHY: resuming would reopen the challenge the shopper left, and no other card could be used.
+                if status?.status.hasPrefix("threeds_") == true {
+                    showForm(response?.data)
+                    return
+                }
+                // WHY: with both reads failed, polling would hold the shopper for minutes with Cancel disabled.
+                if status == nil, response == nil {
+                    isPreparing = false
+                    finish(.pending(transactionID: transactionID, reason: .serverVerify))
+                    return
+                }
+            }
+
             // A transaction already exists. Poll it rather than creating another.
             isPreparing = false
             isLoading = true
@@ -329,10 +346,14 @@ final class PaymentSheetModel: ObservableObject {
             finish(.pending(transactionID: nil, reason: .pollTimeout))
 
         case .showForm(let data):
-            applySessionData(data)
-            isPreparing = false
-            startSessionDeadline()
+            showForm(data)
         }
+    }
+
+    private func showForm(_ data: SessionData?) {
+        applySessionData(data)
+        isPreparing = false
+        startSessionDeadline()
     }
 
     private func installLanguage(session sessionLocale: String?) {
@@ -469,7 +490,7 @@ final class PaymentSheetModel: ObservableObject {
                     if $0.transactionID == transactionID { $0.transactionID = nil }
                 }
             case .succeeded:
-                ledger.update(claims.sessionID) { $0.unansweredPay = false }
+                ledger.update(claims.sessionID) { $0.unansweredKeys = [] }
             case .pending, .cancelled:
                 break
             }

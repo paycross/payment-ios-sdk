@@ -17,14 +17,14 @@ final class PaymentDoubtTests: XCTestCase {
         ]
 
         for (unanswered, id, lastID, cancel, expiry) in table {
-            let doubt = PaymentDoubt(unansweredPay: unanswered, transactionID: id)
+            let doubt = PaymentDoubt(unansweredKeys: unanswered ? ["k1"] : [], transactionID: id)
             XCTAssertEqual(doubt.cancelResult(lastTransactionID: lastID), cancel, "\(doubt)")
             XCTAssertEqual(doubt.expiryResult, expiry, "\(doubt)")
         }
     }
 
     func testAnUnansweredPayOutlivesALaterDeclineOrCancel() {
-        let unanswered = PaymentDoubt(unansweredPay: true)
+        let unanswered = PaymentDoubt(unansweredKeys: ["k1"])
         let pending = PaymentResult.pending(transactionID: nil, reason: .serverVerify)
         let success = PaymentResult.succeeded(
             transactionID: "t2", status: "success",
