@@ -29,13 +29,15 @@ case .succeeded(let transactionID, _, _, let savedCardToken): …
 case .failed(_, let recovery) where recovery.isRetryable: …
 case .failed: …
 case .pending(let transactionID, _): … // Outcome unknown. Check your server.
-case .cancelled(let transactionID): … // Dismissed, nothing left in doubt. Check your server.
+case .cancelled(let transactionID): … // Dismissed. It may still complete. Check your server.
 }
 ```
 
 ## Results
 
-- `.pending` means the outcome is unknown. It also follows a Pay that got no answer, or a 3-D Secure cancel that left the payment unfinished.
+- `.pending` means the outcome is unknown. It also follows a Pay that got no answer, even if a later Pay is declined, and a 3-D Secure cancel whose status could not be read or is not final.
+- A 3-D Secure cancel while the bank still waits for the customer is `.cancelled`, and that payment may still complete.
+- A token already expired when the sheet opens gives `.pending`, with a `nil` id if none is known. Ask your server, then create a new session if nothing was paid.
 - Check your server on `.pending`, on `.cancelled` and after an app restart.
 
 ## Apple Pay

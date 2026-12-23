@@ -25,7 +25,7 @@ public enum PaymentResult: Sendable, Hashable {
     case failed(transactionID: String?, recovery: Recovery)
     /// The outcome is unknown, and the payment may have succeeded. Reconcile against `transactionID` before charging again.
     case pending(transactionID: String?, reason: PendingReason)
-    /// The shopper dismissed the sheet and no payment was left in doubt.
+    /// The shopper dismissed the sheet. A payment cancelled mid-authorization, such as during 3-D Secure, may still complete.
     case cancelled(transactionID: String?)
 }
 
