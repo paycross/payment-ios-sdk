@@ -24,6 +24,9 @@ public final class PaymentSheet {
     private static var openSessions: Set<String> = []
     private let sessionToken: String
 
+    /// Called on the main actor for each payment attempt that fails while the sheet is open. It is not the outcome of the payment: the PaymentResult and your server's webhook decide. Do not fulfil or cancel an order, create a new session, or present anything from it. Set it before present(from:). Attempts are not delivered later if the app is killed.
+    public var onFailedAttempt: (@MainActor (FailedPaymentAttempt) -> Void)?
+
     /// Creates a sheet for a session token from your server. The session decides
     /// the saved cards, field groups and whether saving is offered.
     public init(sessionToken: String) {
@@ -70,6 +73,7 @@ public final class PaymentSheet {
             configuration: configuration,
             ledger: PaymentLedger.shared
         )
+        model.onFailedAttempt = onFailedAttempt
 
         let host = PaymentHostController(model: model)
         host.isModalInPresentation = true
@@ -210,6 +214,9 @@ final class PaymentSheetModel: ObservableObject {
     private var keyedAttempt: (key: String, card: CardData, fieldValues: [String: [String: String]])?
     private var unansweredWalletKey: String?
     private var isLeavingChallenge = false
+    var onFailedAttempt: (@MainActor (FailedPaymentAttempt) -> Void)?
+    private var reportedTransactionIDs: Set<String> = []
+    private var hasFinished = false
     var threeDSPresenter: (any ThreeDSPresenting)?
     var scheduler: any FlowScheduler = ContinuousScheduler()
     private let walletAuthorizer: (any WalletAuthorizing)?
@@ -494,6 +501,9 @@ final class PaymentSheetModel: ObservableObject {
             case .pending, .cancelled:
                 break
             }
+            if let attempt = status.flatMap({ PaymentFlowReducer.failedAttempt(in: $0) }) {
+                report(attempt)
+            }
             finish(ledger.doubt(for: claims.sessionID).verdict(on: result))
         }
     }
@@ -647,8 +657,19 @@ final class PaymentSheetModel: ObservableObject {
             onTransactionID: { [weak self] id in
                 await MainActor.run { self?.lastTransactionID = id }
             },
-            ledger: ledger
+            ledger: ledger,
+            onFailedAttempt: { [weak self] attempt in
+                await MainActor.run { self?.report(attempt) }
+            }
         )
+    }
+
+    private func report(_ attempt: FailedPaymentAttempt) {
+        guard !hasFinished else { return }
+        if let id = attempt.transactionID {
+            guard reportedTransactionIDs.insert(id).inserted else { return }
+        }
+        onFailedAttempt?(attempt)
     }
 
     private func runFlow(with card: CardData) async -> FlowOutcome {
@@ -666,7 +687,9 @@ final class PaymentSheetModel: ObservableObject {
                 groups: activeFieldGroups, values: fieldValues
             ).nilIfEmpty
         )
-        let outcome = await runner.run(request, idempotencyKey: idempotencyKey)
+        let outcome = await runner.run(
+            request, idempotencyKey: idempotencyKey, resendsUnansweredPay: reusedKey != nil
+        )
         let responded = await runner.serverResponded
         keyedAttempt = responded ? nil : (key: idempotencyKey, card: card, fieldValues: fieldValues)
         return outcome
@@ -683,13 +706,16 @@ final class PaymentSheetModel: ObservableObject {
             ).nilIfEmpty
         )
         let key = unansweredWalletKey ?? makeClient().newIdempotencyKey()
-        let outcome = await runner.run(request, idempotencyKey: key)
+        let outcome = await runner.run(
+            request, idempotencyKey: key, resendsUnansweredPay: unansweredWalletKey != nil
+        )
         let responded = await runner.serverResponded
         unansweredWalletKey = responded ? nil : key
         return outcome
     }
 
     private func finish(_ result: PaymentResult) {
+        hasFinished = true
         sessionDeadlineTask?.cancel()
         sessionDeadlineTask = nil
         continuation?.resume(returning: result)

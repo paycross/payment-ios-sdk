@@ -125,6 +125,12 @@ private struct NeverResolvingPresenter: ThreeDSPresenting {
     func dismiss() async {}
 }
 
+private actor AttemptRecorder {
+    private(set) var attempts: [FailedPaymentAttempt] = []
+
+    func record(_ attempt: FailedPaymentAttempt) { attempts.append(attempt) }
+}
+
 final class PaymentFlowRunnerTests: XCTestCase {
 
     private let baseURL = URL(string: "https://checkout.test-pay-cross.com/api")!
@@ -134,7 +140,8 @@ final class PaymentFlowRunnerTests: XCTestCase {
         scheduler: any FlowScheduler,
         presenter: any ThreeDSPresenting,
         messages: FlowMessages = .english,
-        ledger: PaymentLedger? = nil
+        ledger: PaymentLedger? = nil,
+        onFailedAttempt: @escaping @Sendable (FailedPaymentAttempt) async -> Void = { _ in }
     ) -> PaymentFlowRunner {
         PaymentFlowRunner(
             client: PayCrossAPIClient(baseURL: baseURL, transport: transport, userAgent: "test"),
@@ -145,8 +152,111 @@ final class PaymentFlowRunnerTests: XCTestCase {
                 amount: Amount(minorUnits: 1000, currencyCode: "EUR"), expiresAt: nil
             ),
             messages: messages,
-            ledger: ledger
+            ledger: ledger,
+            onFailedAttempt: onFailedAttempt
         )
+    }
+
+    // MARK: - Failed attempts
+
+    private func attempts(
+        over transport: any HTTPTransport,
+        ledger: PaymentLedger? = nil,
+        resendsUnansweredPay: Bool = false
+    ) async -> (FlowOutcome, [FailedPaymentAttempt]) {
+        let recorder = AttemptRecorder()
+        let runner = makeRunner(
+            transport: transport,
+            scheduler: VirtualScheduler(),
+            presenter: RecordingPresenter(),
+            ledger: ledger,
+            onFailedAttempt: { await recorder.record($0) }
+        )
+        let outcome = await runner.run(sampleRequest, resendsUnansweredPay: resendsUnansweredPay)
+        return (outcome, await recorder.attempts)
+    }
+
+    private func accepted(recovery: String) -> ScriptedTransport {
+        ScriptedTransport(
+            submit: [.init(json: #"{"success":true,"transaction_id":"t1"}"#)],
+            status: [.init(json: #"{"transaction_id":"t1","status":"failed","recovery":"\#(recovery)"}"#)]
+        )
+    }
+
+    func testARetryableDeclineIsReportedAndTheFormReArms() async {
+        let (outcome, reported) = await attempts(over: accepted(recovery: "change_method"))
+
+        XCTAssertEqual(reported, [FailedPaymentAttempt(transactionID: "t1", recovery: .changeMethod)])
+        XCTAssertEqual(outcome, .reArmForm(message: FlowMessages.english.paymentFailed))
+    }
+
+    func testAFinalDeclineIsReportedBeforeTheRunEnds() async {
+        let (outcome, reported) = await attempts(over: accepted(recovery: "do_not_retry"))
+
+        XCTAssertEqual(reported, [FailedPaymentAttempt(transactionID: "t1", recovery: .doNotRetry)])
+        XCTAssertEqual(outcome, .finished(.failed(transactionID: "t1", recovery: .doNotRetry)))
+    }
+
+    func testARefusedPayIsReportedWithoutAnId() async {
+        let refusals: [ScriptedTransport.Reply] = [
+            .init(status: 422, json: "{}"),
+            .init(status: 401, json: "{}"),
+            .init(json: #"{"success":false}"#)
+        ]
+        for reply in refusals {
+            let (_, reported) = await attempts(over: ScriptedTransport(submit: [reply]))
+
+            XCTAssertEqual(reported, [FailedPaymentAttempt(transactionID: nil, recovery: .retry)], "\(reply)")
+        }
+    }
+
+    func testAPayThatNeverLeftIsReportedOnlyWhenNothingEarlierIsOpen() async {
+        let offline = DroppingTransport(code: .notConnectedToInternet)
+
+        let (_, first) = await attempts(over: offline)
+        XCTAssertEqual(first, [FailedPaymentAttempt(transactionID: nil, recovery: .retry)])
+
+        let (_, resent) = await attempts(over: offline, resendsUnansweredPay: true)
+        XCTAssertEqual(resent, [])
+
+        let (_, retried) = await attempts(over: RetryThenOfflineTransport())
+        XCTAssertEqual(retried, [])
+    }
+
+    func testAnUnclearPayReportsNothing() async {
+        let retry = ScriptedTransport.Reply(json: #"{"success":false,"retry_after":1}"#)
+        let unclear: [[ScriptedTransport.Reply]] = [
+            [.init(status: 500, json: "{}")],
+            [.init(status: 409, json: "{}")],
+            [.init(json: "not json")],
+            [.init(json: #"{"success":true}"#)],
+            Array(repeating: retry, count: 5)
+        ]
+        for replies in unclear {
+            let (_, reported) = await attempts(over: ScriptedTransport(submit: replies))
+
+            XCTAssertEqual(reported, [], "\(replies)")
+        }
+
+        let (_, dropped) = await attempts(over: DroppingTransport(code: .timedOut))
+        XCTAssertEqual(dropped, [])
+    }
+
+    func testAVerifyBeforeRetryStatusReportsNothing() async {
+        let (outcome, reported) = await attempts(over: accepted(recovery: "verify_before_retry"))
+
+        XCTAssertEqual(reported, [])
+        XCTAssertEqual(outcome, .finished(.pending(transactionID: "t1", reason: .serverVerify)))
+    }
+
+    func testADeclineBehindAnUnansweredPayIsStillReported() async {
+        let ledger = PaymentLedger()
+        ledger.update("s") { $0.unansweredKeys = ["earlier"] }
+
+        let (outcome, reported) = await attempts(over: accepted(recovery: "do_not_retry"), ledger: ledger)
+
+        XCTAssertEqual(outcome, .finished(.pending(transactionID: nil, reason: .serverVerify)))
+        XCTAssertEqual(reported, [FailedPaymentAttempt(transactionID: "t1", recovery: .doNotRetry)])
     }
 
     // MARK: - The sheet's own words

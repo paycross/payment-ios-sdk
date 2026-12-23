@@ -29,6 +29,18 @@ public enum PaymentResult: Sendable, Hashable {
     case cancelled(transactionID: String?)
 }
 
+/// One payment attempt that failed. It is not the outcome of the payment.
+public struct FailedPaymentAttempt: Sendable, Hashable {
+    /// Nil when the server refused the Pay before a transaction id was known.
+    public let transactionID: String?
+    public let recovery: Recovery
+
+    public init(transactionID: String?, recovery: Recovery) {
+        self.transactionID = transactionID
+        self.recovery = recovery
+    }
+}
+
 /// Why a payment's outcome is unknown. The raw values are shared with the Android SDK and the Flutter plugin.
 public enum PendingReason: String, Sendable, Hashable, CaseIterable {
     /// The status poll ran out of time before a verdict.

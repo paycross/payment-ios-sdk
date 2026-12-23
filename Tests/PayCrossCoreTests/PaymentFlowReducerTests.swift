@@ -403,4 +403,21 @@ final class PaymentFlowReducerTests: XCTestCase {
         )
         check("processing", expected: .pending(transactionID: "txn_1", reason: .serverVerify))
     }
+
+    func testFailedAttemptIsReadFromTheStatus() {
+        let table: [(String, String?, FailedPaymentAttempt?)] = [
+            ("failed", nil, FailedPaymentAttempt(transactionID: "txn_1", recovery: .retry)),
+            ("failed", "do_not_retry", FailedPaymentAttempt(transactionID: "txn_1", recovery: .doNotRetry)),
+            ("failed", "verify_before_retry", nil),
+            ("success", nil, nil),
+            ("threeds_challenge", nil, nil)
+        ]
+        for (status, recovery, expected) in table {
+            let response = StatusResponse(transactionID: "txn_1", status: status, recovery: recovery)
+            XCTAssertEqual(
+                PaymentFlowReducer.failedAttempt(in: response), expected,
+                "\(status) \(recovery ?? "no recovery")"
+            )
+        }
+    }
 }

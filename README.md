@@ -40,6 +40,25 @@ case .cancelled(let transactionID): … // Dismissed. It may still complete. Che
 - A token already expired when the sheet opens gives `.pending`, with a `nil` id if none is known. Ask your server, then create a new session if nothing was paid.
 - Check your server on `.pending`, on `.cancelled` and after an app restart.
 
+## Failed attempts
+
+`onFailedAttempt` reports each failed payment attempt, also when the sheet stays open for a retry.
+
+```swift
+let sheet = PaymentSheet(sessionToken: token)
+sheet.onFailedAttempt = { attempt in
+    log(attempt.transactionID, attempt.recovery)
+}
+let result = await sheet.present(from: viewController)
+```
+
+- It is called on the main actor for each payment attempt that fails while the sheet is open.
+- It is not the outcome of the payment: the `PaymentResult` and your server's webhook decide. The webhook is the source of truth.
+- Do not fulfil or cancel an order, create a new session, or present anything from it.
+- Set it before `present(from:)`.
+- Attempts are not delivered later if the app is killed.
+- An unanswered Pay is not reported.
+
 ## Apple Pay
 
 Apple Pay is on by default. The button is shown when all of these hold:

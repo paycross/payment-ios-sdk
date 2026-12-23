@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `PaymentSheet.onFailedAttempt` reports each failed payment attempt while the sheet stays open.
+
 ### Changed
 
 - Cancel after a Pay that got no answer returns `.pending` with reason `server_verify`, not `.cancelled`.

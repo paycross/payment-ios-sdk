@@ -157,6 +157,13 @@ package enum PaymentFlowReducer {
         return "\(status)|\(action.url)|\(data)"
     }
 
+    package static func failedAttempt(in status: StatusResponse) -> FailedPaymentAttempt? {
+        guard TransactionStatus(rawValue: status.status) == .failed else { return nil }
+        let recovery = Recovery(apiValue: status.recovery)
+        guard recovery != .verifyBeforeRetry else { return nil }
+        return FailedPaymentAttempt(transactionID: status.transactionID, recovery: recovery)
+    }
+
     package static func resultAfterChallengeCancel(
         _ status: StatusResponse,
         claims: SessionClaims?
