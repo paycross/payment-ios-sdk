@@ -401,6 +401,6 @@ final class PaymentFlowReducerTests: XCTestCase {
             action: ThreeDSAction(url: "about:blank", method: "GET"),
             expected: .cancelled(transactionID: "txn_1")
         )
-        check("processing", expected: .cancelled(transactionID: "txn_1"))
+        check("processing", expected: .pending(transactionID: "txn_1", reason: .serverVerify))
     }
 }

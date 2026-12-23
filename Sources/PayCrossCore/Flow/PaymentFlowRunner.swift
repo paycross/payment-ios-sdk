@@ -53,14 +53,18 @@ package actor PaymentFlowRunner {
 
     private let messages: FlowMessages
 
+    private let ledger: PaymentLedger?
+
     package init(
         client: PayCrossAPIClient,
         presenter: any ThreeDSPresenting,
         scheduler: any FlowScheduler = ContinuousScheduler(),
         claims: SessionClaims? = nil,
         messages: FlowMessages = .english,
-        onTransactionID: @escaping @Sendable (String) async -> Void = { _ in }
+        onTransactionID: @escaping @Sendable (String) async -> Void = { _ in },
+        ledger: PaymentLedger? = nil
     ) {
+        self.ledger = ledger
         self.client = client
         self.presenter = presenter
         self.scheduler = scheduler
@@ -100,6 +104,7 @@ package actor PaymentFlowRunner {
 
     private func resumePolling(transactionID: String) async -> FlowOutcome {
         state.transactionID = transactionID
+        record { $0.transactionID = transactionID }
         await onTransactionID(transactionID)
         return await poll(transactionID: transactionID)
     }
@@ -127,9 +132,12 @@ package actor PaymentFlowRunner {
 
     private func submitWithRetry(_ request: SubmitCardRequest, idempotencyKey: String) async -> SubmitResult {
 
+        let earlier = currentDoubt().unansweredPay
+
         for _ in 0..<FlowLimits.maxSubmitAttempts {
             if Task.isCancelled { return .cancelled }
 
+            record { $0.unansweredPay = true }
             let response: SubmitCardResponse
             do {
                 response = try await client.submitCard(request, idempotencyKey: idempotencyKey)
@@ -141,16 +149,26 @@ package actor PaymentFlowRunner {
                 }
                 serverResponded = true
                 lastServerDiagnostic = error.serverMessage
+                if provesNothingStarted(error) {
+                    record { $0.unansweredPay = earlier }
+                }
                 return .failure(messages.submissionFailed)
             } catch {
                 return .failure(messages.networkError)
             }
 
             if response.success == true, let transactionID = response.transactionID {
+                record {
+                    $0.unansweredPay = false
+                    $0.transactionID = transactionID
+                }
                 return .success(transactionID)
             }
 
             guard let retryAfter = response.retryAfter else {
+                if response.success != true {
+                    record { $0.unansweredPay = earlier }
+                }
                 return .failure(response.error ?? messages.submissionFailed)
             }
 
@@ -165,6 +183,29 @@ package actor PaymentFlowRunner {
         return .failure(messages.submissionFailed)
     }
 
+    private func provesNothingStarted(_ error: PayCrossError) -> Bool {
+        switch error {
+        case .http(let status, _):
+            return status < 500
+        case .sessionExpired, .notConfigured:
+            return true
+        case .transport, .notFound, .decoding:
+            return false
+        }
+    }
+
+    // MARK: - Doubt
+
+    private func currentDoubt() -> PaymentDoubt {
+        guard let ledger, let sessionID = state.claims?.sessionID else { return PaymentDoubt() }
+        return ledger.doubt(for: sessionID)
+    }
+
+    private func record(_ change: (inout PaymentDoubt) -> Void) {
+        guard let ledger, let sessionID = state.claims?.sessionID else { return }
+        ledger.update(sessionID, change)
+    }
+
     // MARK: - Poll
 
     private func poll(transactionID: String) async -> FlowOutcome {
@@ -177,6 +218,10 @@ package actor PaymentFlowRunner {
 
             do {
                 let status = try await client.status(transactionID: transactionID)
+                if TransactionStatus(rawValue: status.status) == .failed,
+                   Recovery(apiValue: status.recovery) != .verifyBeforeRetry {
+                    record { $0.transactionID = nil }
+                }
                 let effects = PaymentFlowReducer.reduce(
                     state: &state,
                     event: .statusReceived(status),

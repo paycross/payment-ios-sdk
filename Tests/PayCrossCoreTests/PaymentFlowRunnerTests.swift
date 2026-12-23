@@ -133,7 +133,8 @@ final class PaymentFlowRunnerTests: XCTestCase {
         transport: ScriptedTransport,
         scheduler: any FlowScheduler,
         presenter: any ThreeDSPresenting,
-        messages: FlowMessages = .english
+        messages: FlowMessages = .english,
+        ledger: PaymentLedger? = nil
     ) -> PaymentFlowRunner {
         PaymentFlowRunner(
             client: PayCrossAPIClient(baseURL: baseURL, transport: transport, userAgent: "test"),
@@ -143,7 +144,8 @@ final class PaymentFlowRunnerTests: XCTestCase {
                 sessionID: "s", merchantID: "m", customerID: "c", brandingID: nil,
                 amount: Amount(minorUnits: 1000, currencyCode: "EUR"), expiresAt: nil
             ),
-            messages: messages
+            messages: messages,
+            ledger: ledger
         )
     }
 
@@ -600,5 +602,111 @@ final class PaymentFlowRunnerTests: XCTestCase {
             dismissals, 1,
             "stopped() must call dismiss() unconditionally - it cannot know whether a step is on screen"
         )
+    }
+
+    // MARK: - Doubt
+
+    private func doubt(
+        after submit: [ScriptedTransport.Reply],
+        status: [ScriptedTransport.Reply] = [],
+        ledger: PaymentLedger = PaymentLedger()
+    ) async -> PaymentDoubt {
+        let runner = makeRunner(
+            transport: ScriptedTransport(submit: submit, status: status),
+            scheduler: VirtualScheduler(),
+            presenter: RecordingPresenter(),
+            ledger: ledger
+        )
+        _ = await runner.run(sampleRequest)
+        return ledger.doubt(for: "s")
+    }
+
+    func testOnlyProofClearsASentPay() async {
+        let retry = ScriptedTransport.Reply(json: #"{"success":false,"retry_after":1}"#)
+        let unproven: [[ScriptedTransport.Reply]] = [
+            [.init(status: 500, json: "{}")],
+            [.init(json: "not json")],
+            [.init(json: #"{"success":true}"#)],
+            Array(repeating: retry, count: 5)
+        ]
+        for replies in unproven {
+            let result = await doubt(after: replies)
+            XCTAssertTrue(result.unansweredPay, "\(replies)")
+        }
+
+        let proven: [[ScriptedTransport.Reply]] = [
+            [.init(status: 422, json: "{}")],
+            [.init(status: 401, json: "{}")],
+            [.init(json: #"{"success":false}"#)]
+        ]
+        for replies in proven {
+            let result = await doubt(after: replies)
+            XCTAssertFalse(result.unansweredPay, "\(replies)")
+        }
+    }
+
+    func testATransportFailureLeavesThePayUnanswered() async {
+        let ledger = PaymentLedger()
+        let runner = PaymentFlowRunner(
+            client: PayCrossAPIClient(baseURL: baseURL, transport: DroppingTransport(), userAgent: "test"),
+            presenter: RecordingPresenter(),
+            scheduler: VirtualScheduler(),
+            claims: SessionClaims(
+                sessionID: "s", merchantID: "m", customerID: "c", brandingID: nil,
+                amount: Amount(minorUnits: 1000, currencyCode: "EUR"), expiresAt: nil
+            ),
+            ledger: ledger
+        )
+
+        _ = await runner.run(sampleRequest)
+
+        XCTAssertTrue(ledger.doubt(for: "s").unansweredPay)
+    }
+
+    func testARefusalKeepsAnEarlierUnansweredPay() async {
+        let ledger = PaymentLedger()
+        _ = await doubt(after: [.init(status: 500, json: "{}")], ledger: ledger)
+
+        let refused = await doubt(after: [.init(json: #"{"success":false}"#)], ledger: ledger)
+        XCTAssertTrue(refused.unansweredPay)
+
+        let declined = await doubt(
+            after: [.init(json: #"{"success":true,"transaction_id":"t1"}"#)],
+            status: [.init(json: #"{"transaction_id":"t1","status":"failed","recovery":"change_method"}"#)],
+            ledger: ledger
+        )
+        XCTAssertEqual(declined, PaymentDoubt())
+    }
+
+    func testTheDoubtFollowsTheTransactionsVerdict() async {
+        let accepted = [ScriptedTransport.Reply(json: #"{"success":true,"transaction_id":"t1"}"#)]
+
+        let declined = await doubt(
+            after: accepted,
+            status: [.init(json: #"{"transaction_id":"t1","status":"failed","recovery":"do_not_retry"}"#)]
+        )
+        XCTAssertEqual(declined, PaymentDoubt())
+
+        let unverified = await doubt(
+            after: accepted,
+            status: [.init(json: #"{"transaction_id":"t1","status":"failed","recovery":"verify_before_retry"}"#)]
+        )
+        XCTAssertEqual(unverified, PaymentDoubt(transactionID: "t1"))
+
+        let ledger = PaymentLedger()
+        let runner = makeRunner(
+            transport: ScriptedTransport(status: [.init(json: #"{"transaction_id":"t2","status":"processing"}"#)]),
+            scheduler: VirtualScheduler(),
+            presenter: RecordingPresenter(),
+            ledger: ledger
+        )
+        _ = await runner.resume(transactionID: "t2")
+        XCTAssertEqual(ledger.doubt(for: "s"), PaymentDoubt(transactionID: "t2"))
+    }
+}
+
+private struct DroppingTransport: HTTPTransport {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        throw URLError(.networkConnectionLost)
     }
 }

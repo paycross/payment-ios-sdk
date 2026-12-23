@@ -172,6 +172,11 @@ package enum PaymentFlowReducer {
                 recovery: Recovery(apiValue: status.recovery)
             )
         }
-        return .cancelled(transactionID: status.transactionID)
+        switch TransactionStatus(rawValue: status.status) {
+        case .threeDSFingerprint, .threeDSChallenge:
+            return .cancelled(transactionID: status.transactionID)
+        default:
+            return .pending(transactionID: status.transactionID, reason: .serverVerify)
+        }
     }
 }
