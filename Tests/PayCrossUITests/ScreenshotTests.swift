@@ -288,7 +288,8 @@ final class ScreenshotTests: XCTestCase {
             configuration: Configuration(environment: .sandbox, locale: locale),
             sessionData: SessionData(),
             isPreparing: false,
-            transport: StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#)
+            transport: StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#),
+            ledger: PaymentLedger()
         )
     }
 
@@ -448,7 +449,8 @@ final class ScreenshotTests: XCTestCase {
             ),
             sessionData: SessionData(),
             isPreparing: false,
-            transport: StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#)
+            transport: StubTransport(json: #"{"session_id":"sess_1","status":"open"}"#),
+            ledger: PaymentLedger()
         ))
     }
 

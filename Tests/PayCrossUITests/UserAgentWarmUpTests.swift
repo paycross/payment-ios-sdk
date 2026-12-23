@@ -110,7 +110,8 @@ final class UserAgentWarmUpTests: XCTestCase {
             transport: StubTransport(json: #"""
                 {"session_id":"sess_1","status":"open",
                  "data":{"merchant_country":"GB","wallets":{"apple_pay":true}}}
-                """#)
+                """#),
+            ledger: PaymentLedger()
         )
 
         await model.load()

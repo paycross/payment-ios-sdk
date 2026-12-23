@@ -230,7 +230,7 @@ final class PaymentSheetModel: ObservableObject {
         sessionData: SessionData? = nil,
         isPreparing: Bool = true,
         transport: any HTTPTransport = URLSessionTransport(),
-        ledger: PaymentLedger = PaymentLedger()
+        ledger: PaymentLedger
     ) {
         self.ledger = ledger
         self.sessionToken = sessionToken
@@ -289,10 +289,15 @@ final class PaymentSheetModel: ObservableObject {
 
         let clock = ContinuousClock()
         let started = clock.now
-        if case .awaitTransaction = SessionResolver.resolve(response, claims: claims) {
+        // WHY: without the known id a failed session read would show a payable form over a live payment.
+        let known = ledger.doubt(for: claims.sessionID).transactionID
+        func resolution() -> SessionResolution {
+            SessionResolver.resolve(response, claims: claims, localTransactionID: known)
+        }
+        if case .awaitTransaction = resolution() {
             ledger.update(claims.sessionID) { $0.unansweredPay = true }
         }
-        while case .awaitTransaction = SessionResolver.resolve(response, claims: claims),
+        while case .awaitTransaction = resolution(),
               clock.now - started < FlowLimits.pollDeadline {
             do { try await clock.sleep(for: FlowLimits.pollInterval) } catch { return }
             if let fresh = try? await makeClient()
@@ -301,7 +306,7 @@ final class PaymentSheetModel: ObservableObject {
             }
         }
 
-        switch SessionResolver.resolve(response, claims: claims) {
+        switch resolution() {
         case .finish(let result):
             isPreparing = false
             finish(result)
@@ -458,10 +463,17 @@ final class PaymentSheetModel: ObservableObject {
             let status = try? await makeClient().status(transactionID: transactionID)
             let result = status.map { PaymentFlowReducer.resultAfterChallengeCancel($0, claims: claims) }
                 ?? .pending(transactionID: transactionID, reason: .serverVerify)
-            if case .failed = result {
-                ledger.update(claims.sessionID) { $0.transactionID = nil }
+            switch result {
+            case .failed:
+                ledger.update(claims.sessionID) {
+                    if $0.transactionID == transactionID { $0.transactionID = nil }
+                }
+            case .succeeded:
+                ledger.update(claims.sessionID) { $0.unansweredPay = false }
+            case .pending, .cancelled:
+                break
             }
-            finish(result)
+            finish(ledger.doubt(for: claims.sessionID).verdict(on: result))
         }
     }
 

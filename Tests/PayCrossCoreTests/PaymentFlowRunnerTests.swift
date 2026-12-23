@@ -130,7 +130,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
     private let baseURL = URL(string: "https://checkout.test-pay-cross.com/api")!
 
     private func makeRunner(
-        transport: ScriptedTransport,
+        transport: any HTTPTransport,
         scheduler: any FlowScheduler,
         presenter: any ThreeDSPresenting,
         messages: FlowMessages = .english,
@@ -627,6 +627,7 @@ final class PaymentFlowRunnerTests: XCTestCase {
             [.init(status: 500, json: "{}")],
             [.init(json: "not json")],
             [.init(json: #"{"success":true}"#)],
+            [.init(status: 409, json: "{}")],
             Array(repeating: retry, count: 5)
         ]
         for replies in unproven {
@@ -645,10 +646,12 @@ final class PaymentFlowRunnerTests: XCTestCase {
         }
     }
 
-    func testATransportFailureLeavesThePayUnanswered() async {
-        let ledger = PaymentLedger()
+    private func doubt(
+        over transport: any HTTPTransport,
+        ledger: PaymentLedger = PaymentLedger()
+    ) async -> PaymentDoubt {
         let runner = PaymentFlowRunner(
-            client: PayCrossAPIClient(baseURL: baseURL, transport: DroppingTransport(), userAgent: "test"),
+            client: PayCrossAPIClient(baseURL: baseURL, transport: transport, userAgent: "test"),
             presenter: RecordingPresenter(),
             scheduler: VirtualScheduler(),
             claims: SessionClaims(
@@ -657,10 +660,76 @@ final class PaymentFlowRunnerTests: XCTestCase {
             ),
             ledger: ledger
         )
-
         _ = await runner.run(sampleRequest)
+        return ledger.doubt(for: "s")
+    }
 
-        XCTAssertTrue(ledger.doubt(for: "s").unansweredPay)
+    func testATransportFailureLeavesThePayUnanswered() async {
+        for code in [URLError.Code.networkConnectionLost, .timedOut] {
+            let result = await doubt(over: DroppingTransport(code: code))
+            XCTAssertTrue(result.unansweredPay, "\(code)")
+        }
+    }
+
+    func testAPayThatNeverLeftTheDeviceLeavesNoDoubt() async {
+        let codes: [URLError.Code] = [
+            .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed
+        ]
+        for code in codes {
+            let result = await doubt(over: DroppingTransport(code: code))
+            XCTAssertEqual(result, PaymentDoubt(), "\(code)")
+        }
+    }
+
+    func testGoingOfflineAfterARetryAfterKeepsTheDoubt() async {
+        let result = await doubt(over: RetryThenOfflineTransport())
+
+        XCTAssertTrue(result.unansweredPay)
+    }
+
+    func testALateDeclineKeepsANewerTransaction() async {
+        let ledger = PaymentLedger()
+        let runner = makeRunner(
+            transport: SupersededTransport(ledger: ledger),
+            scheduler: VirtualScheduler(),
+            presenter: RecordingPresenter(),
+            ledger: ledger
+        )
+
+        _ = await runner.resume(transactionID: "t1")
+
+        XCTAssertEqual(ledger.doubt(for: "s"), PaymentDoubt(transactionID: "t2"))
+    }
+
+    func testAFinalDeclineAfterAnUnansweredPayIsPending() async {
+        let ledger = PaymentLedger()
+        ledger.update("s") { $0.unansweredPay = true }
+        let runner = makeRunner(
+            transport: ScriptedTransport(
+                submit: [.init(json: #"{"success":true,"transaction_id":"t2"}"#)],
+                status: [.init(json: #"{"transaction_id":"t2","status":"failed","recovery":"restart"}"#)]
+            ),
+            scheduler: VirtualScheduler(),
+            presenter: RecordingPresenter(),
+            ledger: ledger
+        )
+
+        let outcome = await runner.run(sampleRequest)
+
+        XCTAssertEqual(outcome, .finished(.pending(transactionID: nil, reason: .serverVerify)))
+    }
+
+    func testOnlyASuccessEndsAnUnansweredPay() async {
+        let ledger = PaymentLedger()
+        ledger.update("s") { $0.unansweredPay = true }
+
+        let result = await doubt(
+            after: [.init(json: #"{"success":true,"transaction_id":"t2"}"#)],
+            status: [.init(json: #"{"transaction_id":"t2","status":"success","amount":1000,"currency":"EUR"}"#)],
+            ledger: ledger
+        )
+
+        XCTAssertEqual(result, PaymentDoubt(transactionID: "t2"))
     }
 
     func testARefusalKeepsAnEarlierUnansweredPay() async {
@@ -675,7 +744,20 @@ final class PaymentFlowRunnerTests: XCTestCase {
             status: [.init(json: #"{"transaction_id":"t1","status":"failed","recovery":"change_method"}"#)],
             ledger: ledger
         )
-        XCTAssertEqual(declined, PaymentDoubt())
+        XCTAssertEqual(declined, PaymentDoubt(unansweredPay: true))
+    }
+
+    func testAnAcceptedPayKeepsAnEarlierTransactionInDoubt() async {
+        let ledger = PaymentLedger()
+        ledger.update("s") { $0.transactionID = "t1" }
+
+        let result = await doubt(
+            after: [.init(json: #"{"success":true,"transaction_id":"t2"}"#)],
+            status: [.init(json: #"{"transaction_id":"t2","status":"failed","recovery":"change_method"}"#)],
+            ledger: ledger
+        )
+
+        XCTAssertEqual(result, PaymentDoubt(unansweredPay: true))
     }
 
     func testTheDoubtFollowsTheTransactionsVerdict() async {
@@ -706,7 +788,36 @@ final class PaymentFlowRunnerTests: XCTestCase {
 }
 
 private struct DroppingTransport: HTTPTransport {
+    let code: URLError.Code
+
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        throw URLError(.networkConnectionLost)
+        throw URLError(code)
+    }
+}
+
+private actor RetryThenOfflineTransport: HTTPTransport {
+    private var sent = false
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if sent { throw URLError(.notConnectedToInternet) }
+        sent = true
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil
+        )!
+        return (Data(#"{"success":false,"retry_after":1}"#.utf8), response)
+    }
+}
+
+// WHY: stands for a reopened sheet recording its own transaction while this poll is in flight.
+private struct SupersededTransport: HTTPTransport {
+    let ledger: PaymentLedger
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        ledger.update("s") { $0.transactionID = "t2" }
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil
+        )!
+        let json = #"{"transaction_id":"t1","status":"failed","recovery":"do_not_retry"}"#
+        return (Data(json.utf8), response)
     }
 }

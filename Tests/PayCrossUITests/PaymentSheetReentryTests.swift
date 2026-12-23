@@ -112,6 +112,25 @@ final class PaymentSheetReentryTests: XCTestCase {
         XCTAssertEqual(presenter.presentCount, 0)
     }
 
+    func testAReopenedSheetStillKnowsTheUnansweredPay() async throws {
+        let presenter = RecordingPresenter()
+        let session = "sess_doubt_\(UUID().uuidString)"
+        let token = try sessionToken(session)
+        PaymentLedger.shared.update(session) { $0.unansweredPay = true }
+        defer { PaymentLedger.shared.update(session) { $0 = PaymentDoubt() } }
+        Task { @MainActor in
+            let result = await PaymentSheet(sessionToken: token).present(from: presenter)
+            self.results.append(result)
+        }
+        let sheet = try await awaitPresentedHost(on: presenter)
+        presenter.finishPresentation()
+
+        sheet.rootView.model.cancel()
+        try await awaitResults(1)
+
+        XCTAssertEqual(results, [.pending(transactionID: nil, reason: .serverVerify)])
+    }
+
     func testASecondSheetForAnOpenSessionIsRefused() async throws {
         let presenter = RecordingPresenter()
         let token = try sessionToken("sess_reentry")

@@ -28,7 +28,8 @@ final class WalletDeclineTests: XCTestCase {
             deviceCanPay: { true },
             sessionData: nil,
             isPreparing: false,
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
     }
 

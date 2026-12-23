@@ -19,7 +19,11 @@ final class CancelledTransactionIDTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func makeModel(transport: any HTTPTransport, isPreparing: Bool = false) -> PaymentSheetModel {
+    private func makeModel(
+        transport: any HTTPTransport,
+        isPreparing: Bool = false,
+        ledger: PaymentLedger = PaymentLedger()
+    ) -> PaymentSheetModel {
         PaymentSheetModel(
             sessionToken: "header.payload.signature",
             claims: SessionClaims(
@@ -37,7 +41,8 @@ final class CancelledTransactionIDTests: XCTestCase {
             deviceCanPay: { false },
             sessionData: nil,
             isPreparing: isPreparing,
-            transport: transport
+            transport: transport,
+            ledger: ledger
         )
     }
 
@@ -200,6 +205,70 @@ final class CancelledTransactionIDTests: XCTestCase {
 
         XCTAssertEqual(outcome, .pending(transactionID: "txn_live", reason: .serverVerify))
         await scheduler.step()
+    }
+
+    private func cancelADeclinedChallenge(ledger: PaymentLedger) async -> PaymentResult? {
+        let declined = Data(#"{"transaction_id":"txn_live","status":"failed","recovery":"do_not_retry"}"#.utf8)
+        let transport = StubTransport(replies: [
+            .init(body: Data(#"{"success":true,"transaction_id":"txn_live"}"#.utf8)),
+            .init(body: Data(#"{"transaction_id":"txn_live","status":"threeds_challenge","action":{"url":"about:blank","method":"GET"}}"#.utf8)),
+            .init(body: declined)
+        ])
+        let model = makeModel(transport: transport, ledger: ledger)
+        model.threeDSPresenter = HangingPresenter()
+        let scheduler = SteppedScheduler()
+        model.scheduler = scheduler
+        typeACard(into: model)
+
+        model.pay()
+        await transport.hasBeenAsked(for: 2)
+        let outcome = await result(of: model) { model.cancelFromChallenge() }
+        await scheduler.step()
+        return outcome
+    }
+
+    func testCancellingADeclinedChallengeLeavesNothingInDoubt() async {
+        let ledger = PaymentLedger()
+
+        let outcome = await cancelADeclinedChallenge(ledger: ledger)
+
+        XCTAssertEqual(
+            outcome,
+            .failed(transactionID: "txn_live", recovery: Recovery(apiValue: "do_not_retry"))
+        )
+        XCTAssertEqual(ledger.doubt(for: "sess_1"), PaymentDoubt())
+    }
+
+    func testCancellingADeclinedChallengeAfterAnUnansweredPayIsPending() async {
+        let ledger = PaymentLedger()
+        ledger.update("sess_1") { $0.unansweredPay = true }
+
+        let outcome = await cancelADeclinedChallenge(ledger: ledger)
+
+        XCTAssertEqual(outcome, .pending(transactionID: nil, reason: .serverVerify))
+    }
+
+    func testAKnownTransactionIsResumedWhenTheSessionCannotBeRead() async {
+        defer { SheetLanguage.reset() }
+        let ledger = PaymentLedger()
+        ledger.update("sess_1") { $0.transactionID = "txn_known" }
+        let transport = StubTransport(replies: [
+            .init(failure: URLError(.timedOut)),
+            .init(body: Data(#"{"transaction_id":"txn_known","status":"success","amount":2599,"currency":"EUR"}"#.utf8))
+        ])
+        let model = makeModel(transport: transport, isPreparing: true, ledger: ledger)
+
+        var loading: Task<Void, Never>?
+        let outcome = await result(of: model) { loading = Task { @MainActor in await model.load() } }
+        loading?.cancel()
+
+        XCTAssertEqual(
+            outcome,
+            .succeeded(
+                transactionID: "txn_known", status: "success",
+                amount: Amount(minorUnits: 2599, currencyCode: "EUR"), savedCardToken: nil
+            )
+        )
     }
 
     func testCancellingWhileACompletedSessionHasNoTransactionIsPending() async {

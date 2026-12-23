@@ -232,7 +232,8 @@ final class SavedCardRemovalTests: XCTestCase {
             ),
             walletAuthorizer: nil,
             deviceCanPay: { false },
-            transport: transport
+            transport: transport,
+            ledger: PaymentLedger()
         )
     }
 }

@@ -22,4 +22,19 @@ final class PaymentDoubtTests: XCTestCase {
             XCTAssertEqual(doubt.expiryResult, expiry, "\(doubt)")
         }
     }
+
+    func testAnUnansweredPayOutlivesALaterDeclineOrCancel() {
+        let unanswered = PaymentDoubt(unansweredPay: true)
+        let pending = PaymentResult.pending(transactionID: nil, reason: .serverVerify)
+        let success = PaymentResult.succeeded(
+            transactionID: "t2", status: "success",
+            amount: Amount(minorUnits: 100, currencyCode: "EUR"), savedCardToken: nil
+        )
+        let declined = PaymentResult.failed(transactionID: "t2", recovery: .restart)
+
+        XCTAssertEqual(unanswered.verdict(on: declined), pending)
+        XCTAssertEqual(unanswered.verdict(on: .cancelled(transactionID: "t2")), pending)
+        XCTAssertEqual(unanswered.verdict(on: success), success)
+        XCTAssertEqual(PaymentDoubt(transactionID: "t2").verdict(on: declined), declined)
+    }
 }

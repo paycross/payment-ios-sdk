@@ -11,6 +11,8 @@ package protocol HTTPTransport: Sendable {
 package enum PayCrossError: Error, Sendable, Equatable {
     case notConfigured
     case transport(String)
+    // The request never left the device.
+    case notSent(String)
     case http(status: Int, body: String?)
     case sessionExpired
     // On a saved card this is a failed ownership check, so it must not be retried.
@@ -115,10 +117,16 @@ package struct PayCrossAPIClient: Sendable {
             return try await transport.send(request)
         } catch let error as PayCrossError {
             throw error
+        } catch let error as URLError where Self.neverSent.contains(error.code) {
+            throw PayCrossError.notSent(error.localizedDescription)
         } catch {
             throw PayCrossError.transport(error.localizedDescription)
         }
     }
+
+    private static let neverSent: Set<URLError.Code> = [
+        .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed
+    ]
 
     private func check(_ response: HTTPURLResponse, body: Data) throws {
         if response.statusCode == 401 { throw PayCrossError.sessionExpired }

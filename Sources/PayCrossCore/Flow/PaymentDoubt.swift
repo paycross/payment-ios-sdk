@@ -19,6 +19,16 @@ package struct PaymentDoubt: Sendable, Equatable {
         mayHavePaid ? pending : SessionLifetime.expired
     }
 
+    // WHY: a later decline or cancel says nothing about a Pay that was never answered.
+    package func verdict(on result: PaymentResult) -> PaymentResult {
+        switch result {
+        case .failed, .cancelled:
+            return unansweredPay ? pending : result
+        case .succeeded, .pending:
+            return result
+        }
+    }
+
     private var pending: PaymentResult {
         .pending(transactionID: transactionID, reason: .serverVerify)
     }

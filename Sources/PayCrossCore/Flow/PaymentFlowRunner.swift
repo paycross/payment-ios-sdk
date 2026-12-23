@@ -132,9 +132,9 @@ package actor PaymentFlowRunner {
 
     private func submitWithRetry(_ request: SubmitCardRequest, idempotencyKey: String) async -> SubmitResult {
 
-        let earlier = currentDoubt().unansweredPay
+        let earlier = currentDoubt()
 
-        for _ in 0..<FlowLimits.maxSubmitAttempts {
+        for attempt in 0..<FlowLimits.maxSubmitAttempts {
             if Task.isCancelled { return .cancelled }
 
             record { $0.unansweredPay = true }
@@ -143,6 +143,13 @@ package actor PaymentFlowRunner {
                 response = try await client.submitCard(request, idempotencyKey: idempotencyKey)
                 serverResponded = true
             } catch let error as PayCrossError {
+                if case .notSent = error {
+                    // WHY: after a retry_after an earlier attempt of this Pay did leave, so only the first proves nothing was sent.
+                    if attempt == 0 {
+                        record { $0.unansweredPay = earlier.unansweredPay }
+                    }
+                    return .failure(messages.networkError)
+                }
                 // Not retried: the request may already have been received.
                 if case .transport = error {
                     return .failure(messages.networkError)
@@ -150,7 +157,7 @@ package actor PaymentFlowRunner {
                 serverResponded = true
                 lastServerDiagnostic = error.serverMessage
                 if provesNothingStarted(error) {
-                    record { $0.unansweredPay = earlier }
+                    record { $0.unansweredPay = earlier.unansweredPay }
                 }
                 return .failure(messages.submissionFailed)
             } catch {
@@ -159,7 +166,8 @@ package actor PaymentFlowRunner {
 
             if response.success == true, let transactionID = response.transactionID {
                 record {
-                    $0.unansweredPay = false
+                    // WHY: accepting this Pay proves nothing about an earlier one, and its id is replaced here.
+                    $0.unansweredPay = earlier.mayHavePaid
                     $0.transactionID = transactionID
                 }
                 return .success(transactionID)
@@ -167,7 +175,7 @@ package actor PaymentFlowRunner {
 
             guard let retryAfter = response.retryAfter else {
                 if response.success != true {
-                    record { $0.unansweredPay = earlier }
+                    record { $0.unansweredPay = earlier.unansweredPay }
                 }
                 return .failure(response.error ?? messages.submissionFailed)
             }
@@ -186,8 +194,9 @@ package actor PaymentFlowRunner {
     private func provesNothingStarted(_ error: PayCrossError) -> Bool {
         switch error {
         case .http(let status, _):
-            return status < 500
-        case .sessionExpired, .notConfigured:
+            // WHY: the server answers 409 for a key it has already seen, even one still processing.
+            return status < 500 && status != 409
+        case .sessionExpired, .notConfigured, .notSent:
             return true
         case .transport, .notFound, .decoding:
             return false
@@ -220,15 +229,22 @@ package actor PaymentFlowRunner {
                 let status = try await client.status(transactionID: transactionID)
                 if TransactionStatus(rawValue: status.status) == .failed,
                    Recovery(apiValue: status.recovery) != .verifyBeforeRetry {
-                    record { $0.transactionID = nil }
+                    record {
+                        // WHY: a late decline must not erase a newer id that a reopened sheet recorded.
+                        if $0.transactionID == status.transactionID { $0.transactionID = nil }
+                    }
                 }
                 let effects = PaymentFlowReducer.reduce(
                     state: &state,
                     event: .statusReceived(status),
                     messages: messages
                 )
+                if case .succeeded = state.result {
+                    record { $0.unansweredPay = false }
+                }
                 if let outcome = await apply(effects) {
-                    return outcome
+                    guard case .finished(let result) = outcome else { return outcome }
+                    return .finished(currentDoubt().verdict(on: result))
                 }
             } catch {
                 // Transient, so polling continues until the deadline.
