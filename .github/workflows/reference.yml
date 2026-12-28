@@ -65,14 +65,6 @@ jobs:
           (cd docc-out && zip -qr "$GITHUB_WORKSPACE/paycross-ios-reference.zip" .)
           ls -l paycross-ios-reference.zip
 
-      - name: Attach to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release create "$TAG" --title "$TAG" --notes "See CHANGELOG.md" || true
-          gh release upload "$TAG" paycross-ios-reference.zip --clobber
-
       - name: The asset carries the entry points the portal links to
         run: |
           set -euo pipefail
@@ -80,3 +72,33 @@ jobs:
           unzip -l paycross-ios-reference.zip > "$RUNNER_TEMP/listing.txt"
           grep -q 'paycross/documentation/paycross/index.html' "$RUNNER_TEMP/listing.txt"
           grep -q 'paycrosscore/documentation/paycrosscore/index.html' "$RUNNER_TEMP/listing.txt"
+
+      # Push the tag and let this step publish: an immutable release cannot get files later.
+      # Notes can be edited afterwards. A draft made before the tag is completed and published here.
+      - name: Publish the release with the reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: paycross-ios-reference.zip
+        run: |
+          set -euo pipefail
+          if ! RELEASE=$(gh release view "$TAG" --json assets,isDraft,isImmutable \
+            --jq '[.isDraft, .isImmutable, any(.assets[]; .name == env.ZIP)] | join(" ")' 2> "$RUNNER_TEMP/view.err"); then
+            if ! grep -qx 'release not found' "$RUNNER_TEMP/view.err"; then
+              cat "$RUNNER_TEMP/view.err" >&2
+              exit 1
+            fi
+            gh release create "$TAG" "$ZIP" --title "$TAG" --notes "See CHANGELOG.md" --verify-tag
+            exit 0
+          fi
+          read -r DRAFT IMMUTABLE HAS_ZIP <<< "$RELEASE"
+          if [ "$DRAFT" = true ]; then
+            gh release upload "$TAG" "$ZIP" --clobber
+            gh release edit "$TAG" --draft=false --tag "$TAG" --verify-tag
+          elif [ "$HAS_ZIP" = true ]; then
+            echo "Release $TAG already has $ZIP, nothing to do."
+          elif [ "$IMMUTABLE" = true ]; then
+            echo "::error::Release $TAG was published without $ZIP and is immutable, so the file cannot be added. Release the next patch version: push only its tag and let this workflow publish the release."
+            exit 1
+          else
+            gh release upload "$TAG" "$ZIP"
+          fi
